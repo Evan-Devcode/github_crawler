@@ -1,10 +1,21 @@
 """从 GitHub 公开仓库与订阅地址拉取代理节点。"""
 
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from .client import GitHubAPIError, GitHubClient
 from .nodes import b64_decode, dedup_key, parse_content
+
+# 动态发现节点仓库的默认搜索词
+DEFAULT_DYNAMIC_QUERIES = [
+    "free v2ray nodes",
+    "free ssr nodes",
+    "free shadowsocks nodes",
+    "free vless nodes",
+    "free proxy nodes",
+    "topic:free-nodes",
+]
 
 # 节点相关文件名关键词（用于优先选择要拉取的文件）
 _FILE_KEYWORDS = (
@@ -12,28 +23,103 @@ _FILE_KEYWORDS = (
     "shadowsocks", "free", "clash", "proxy", "xray",
 )
 _TEXT_SUFFIXES = (".txt", ".yaml", ".yml", ".json", ".conf", ".ini", ".md")
+_BINARY_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp",
+    ".zip", ".gz", ".tar", ".xz", ".7z", ".rar", ".pdf", ".exe", ".bin",
+    ".so", ".pyc", ".mp4", ".mp3",
+)
 _MAX_FILE_SIZE = 512 * 1024  # 跳过大于 512KB 的文件
 
 
 def _file_score(path: str) -> Optional[int]:
     """给候选文件打分（越小越优先），返回 None 表示不拉取。"""
     low = path.lower()
-    base = low.rsplit("/", 1)[-1]
-    if any(low.startswith(p) for p in (".github/", "node_modules/")):
+    parts = low.split("/")
+    base = parts[-1]
+
+    # 跳过隐藏文件/目录（如 .github/、.editorconfig）
+    if any(p.startswith(".") for p in parts):
+        return None
+    if low.startswith("node_modules/"):
+        return None
+    if base.endswith((".example", ".sample", ".md5", ".sha256")) or base in _BINARY_SUFFIXES:
         return None
     if base in ("license", "license.md", "license.txt", "changelog.md"):
         return None
+
+    # 只接受文本后缀或无扩展名文件
+    suffix = "." + base.rsplit(".", 1)[1] if "." in base else ""
+    if suffix in _BINARY_SUFFIXES:
+        return None
+    if suffix and suffix not in _TEXT_SUFFIXES:
+        return None
+
     if base in ("v2", "v2ray", "ss", "ssr", "sub", "proxy", "nodes", "xray"):
         return 0
     if any(k in low for k in _FILE_KEYWORDS):
         return 0
-    if "." not in base:  # 无扩展名的订阅文件
-        return 2
-    if low.endswith(".md"):
+    if suffix == ".md":
         return 1
-    if low.endswith(_TEXT_SUFFIXES):
-        return 2
-    return None
+    return 2
+
+
+def discover_repos(client: GitHubClient, queries: Optional[List[str]] = None,
+                   min_stars: int = 50, days: int = 30, limit: int = 8) -> List[str]:
+    """通过 GitHub Search API 动态发现近期活跃的公开节点仓库。
+
+    :param queries: 搜索关键词列表，默认使用 DEFAULT_DYNAMIC_QUERIES
+    :param min_stars: 最低 star 数
+    :param days: 仅保留最近 N 天内推送过代码的仓库
+    :param limit: 最多返回仓库数
+    :return: 仓库全名列表（按命中次数、star 数排序）
+    """
+    logger = client.logger
+    queries = list(queries or DEFAULT_DYNAMIC_QUERIES)
+    since = (datetime.now(timezone.utc) - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+
+    candidates: dict = {}
+    for query in queries:
+        # 注意：仓库搜索默认匹配名称/描述/topics
+        full_query = (
+            f"{query} archived:false fork:false "
+            f"stars:>={int(min_stars)} pushed:>={since}"
+        )
+        try:
+            data = client.get(
+                "/search/repositories",
+                params={
+                    "q": full_query,
+                    "sort": "updated",
+                    "order": "desc",
+                    "per_page": 30,
+                },
+            )
+        except GitHubAPIError as e:
+            logger.warning("动态搜索失败 [%s]: %s", query, e)
+            continue
+
+        items = data.get("items") or []
+        for item in items:
+            full_name = item.get("full_name")
+            if not full_name:
+                continue
+            if full_name not in candidates:
+                item["_hits"] = 1
+                candidates[full_name] = item
+            else:
+                candidates[full_name]["_hits"] = candidates[full_name].get("_hits", 1) + 1
+        logger.info("动态搜索 [%s] 命中 %d 个仓库，累计候选 %d 个",
+                    query, len(items), len(candidates))
+
+    # 排序：命中关键词次数多的优先，其次 star 数高的
+    ranked = sorted(
+        candidates.values(),
+        key=lambda x: (x.get("_hits", 1), x.get("stargazers_count", 0)),
+        reverse=True,
+    )
+    repos = [x["full_name"] for x in ranked[:max(1, limit)]]
+    logger.info("动态发现仓库 %d 个: %s", len(repos), ", ".join(repos))
+    return repos
 
 
 def fetch_repo_nodes(client: GitHubClient, repo: str, max_files: int = 8) -> List[str]:

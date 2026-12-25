@@ -102,13 +102,43 @@ python fetch_nodes.py --sub-url https://example.com/sub
 配置项（`config.yaml`）：
 
 ```yaml
-node_sources:            # GitHub 公开节点仓库（owner/repo）
+node_sources:            # 固定 GitHub 公开节点仓库（owner/repo），可与动态发现共存
   - freefq/free
 node_sub_urls: []        # 订阅地址
 node_max_files_per_repo: 8
 node_output_dir: "nodes"
 node_output_name: "nodes"
+
+# 动态发现：按关键词搜索近期活跃的公开仓库
+node_dynamic_enabled: true
+node_dynamic_queries: []      # 留空使用内置默认搜索词
+node_dynamic_min_stars: 50
+node_dynamic_days: 30
+node_dynamic_max_repos: 8
 ```
+
+### 动态发现仓库
+
+默认开启动态发现（`node_dynamic_enabled: true`）：通过 GitHub Search API 用关键词搜索近期活跃的公开节点仓库，与 `node_sources` 固定列表合并去重后抓取。
+
+- 内置默认搜索词：`free v2ray nodes`、`free ssr nodes`、`free shadowsocks nodes`、`free vless nodes`、`free proxy nodes`、`topic:free-nodes`
+- 过滤条件：`archived:false fork:false stars:>=50 pushed:>最近30天`
+- 排序：命中关键词次数优先，其次 star 数
+
+命令行控制：
+
+```bash
+# 强制动态发现（即使同时指定了 --repo 也会额外动态发现）
+python fetch_nodes.py --dynamic --dynamic-max-repos 10 --dynamic-min-stars 50
+
+# 禁用动态发现，仅使用固定来源
+python fetch_nodes.py --no-dynamic
+
+# 自定义动态搜索词（可重复指定，覆盖默认词）
+python fetch_nodes.py --dynamic-query "free clash nodes" --dynamic-query "v2ray subscription"
+```
+
+说明：显式传入 `--repo` 且未加 `--dynamic` 时，默认只抓取指定仓库，不触发动态发现；`node_dynamic_queries` 配置为非空列表时也会覆盖内置默认搜索词。
 
 说明：
 - 通过 GitHub Contents API 读取文件（raw.githubusercontent.com 被代理拦截时也可用），未认证 API 限 60 次/小时，建议设置 `GITHUB_TOKEN`。

@@ -33,6 +33,12 @@ DEFAULT_CONFIG = {
     "node_max_files_per_repo": 8,   # 每个仓库最多拉取的文件数
     "node_output_dir": "nodes",     # 节点输出目录
     "node_output_name": "nodes",    # 节点输出文件名（不含扩展名）
+    # ---- 动态发现节点仓库 ----
+    "node_dynamic_enabled": True,   # 是否启用动态搜索发现仓库
+    "node_dynamic_queries": [],     # 动态搜索词列表，为空则使用内置默认搜索词
+    "node_dynamic_min_stars": 50,   # 动态发现仓库的最低 star 数
+    "node_dynamic_days": 30,        # 仅保留最近 N 天内有推送的仓库
+    "node_dynamic_max_repos": 8,    # 动态发现的最大仓库数
 }
 
 
@@ -63,6 +69,11 @@ class Config:
     node_max_files_per_repo: int = 8
     node_output_dir: str = "nodes"
     node_output_name: str = "nodes"
+    node_dynamic_enabled: bool = True
+    node_dynamic_queries: list = field(default_factory=list)
+    node_dynamic_min_stars: int = 50
+    node_dynamic_days: int = 30
+    node_dynamic_max_repos: int = 8
 
     @classmethod
     def load(cls, config_path: Optional[str] = None, overrides: Optional[dict] = None) -> "Config":
@@ -96,6 +107,10 @@ class Config:
         data["node_sources"] = list(data.get("node_sources") or [])
         data["node_sub_urls"] = list(data.get("node_sub_urls") or [])
         data["node_max_files_per_repo"] = max(1, int(data.get("node_max_files_per_repo") or 8))
+        data["node_dynamic_queries"] = list(data.get("node_dynamic_queries") or [])
+        data["node_dynamic_min_stars"] = max(0, int(data.get("node_dynamic_min_stars") or 0))
+        data["node_dynamic_days"] = max(1, int(data.get("node_dynamic_days") or 30))
+        data["node_dynamic_max_repos"] = max(1, int(data.get("node_dynamic_max_repos") or 8))
 
         fields = {f for f in cls.__dataclass_fields__}
         return cls(**{k: v for k, v in data.items() if k in fields})

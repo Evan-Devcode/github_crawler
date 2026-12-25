@@ -41,3 +41,11 @@ node_sub_urls: []
 node_max_files_per_repo: 8
 node_output_dir: "nodes"
 node_output_name: "nodes"
+
+# 动态发现节点仓库：按关键词搜索近期活跃的公开仓库（与 node_sources 合并去重）
+node_dynamic_enabled: true
+# 搜索词列表，留空使用内置默认词（free v2ray nodes / free ssr nodes 等）
+node_dynamic_queries: []
+node_dynamic_min_stars: 50    # 最低 star 数
+node_dynamic_days: 30         # 仅保留最近 N 天内推送过的仓库
+node_dynamic_max_repos: 8     # 最多动态发现仓库数
