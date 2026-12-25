@@ -1,0 +1,139 @@
+# GitHub 仓库爬虫
+
+通过 GitHub REST API（`/search/repositories`）按条件抓取仓库数据，支持自动翻页、限速与重试、JSON/CSV 落盘。
+
+## 目录结构
+
+```
+github_crawler/
+├── main.py               # 命令行入口
+├── config.yaml           # 示例配置文件（命令行参数可覆盖）
+├── requirements.txt
+├── crawler/
+│   ├── config.py         # 配置加载（默认值 < YAML < 环境变量 < 命令行）
+│   ├── client.py         # HTTP 客户端：限速、指数退避重试、rate limit 处理
+│   ├── crawler.py        # 查询语法拼接与翻页抓取
+│   ├── storage.py        # 字段提取、JSON/CSV 保存、增量合并去重
+│   └── logger.py         # 控制台 + 滚动文件日志
+├── data/                 # 输出目录
+└── logs/                 # 日志目录
+```
+
+## 安装
+
+```bash
+pip install -r requirements.txt
+```
+
+## 使用
+
+推荐先设置 Token（未认证时 Search API 仅约 10 次/分钟）：
+
+```bash
+export GITHUB_TOKEN=ghp_xxxxxxxx
+```
+
+运行：
+
+```bash
+# 使用 config.yaml 中的配置
+python main.py
+
+# 按关键词 + 语言 + star 数过滤
+python main.py --query spark --language scala --min-stars 100 --max-repos 50
+
+# 按 topic 过滤（可重复指定）
+python main.py --query "big data" --topic bigdata --topic spark --sort stars
+
+# 企业代理环境 SSL 校验失败时，指定系统 CA 证书包
+python main.py --query spark --ca-bundle /etc/ssl/certs/ca-certificates.crt
+
+# 自定义输出
+python main.py --query hadoop --output-dir out --output-name hadoop_repos
+```
+
+## 参数说明
+
+| 参数 | 说明 |
+| --- | --- |
+| `--query` | 搜索关键词 |
+| `--language` | 按编程语言过滤 |
+| `--min-stars` | 最低 star 数 |
+| `--topic` | 按 topic 过滤，可重复指定 |
+| `--sort` | 排序字段：`stars` / `forks` / `updated` |
+| `--order` | 排序方向：`asc` / `desc` |
+| `--max-repos` | 最多抓取条数（Search API 单次查询上限 1000） |
+| `--per-page` | 每页条数（1-100，默认 100） |
+| `--output-dir` / `--output-name` | 输出目录与文件名（生成 `.json` 和 `.csv`） |
+| `--token` | GitHub Token（建议用环境变量 `GITHUB_TOKEN`） |
+| `--ca-bundle` | 自定义 CA 证书包路径（企业代理环境 SSL 校验失败时使用） |
+| `--no-incremental` | 关闭增量合并，覆盖已有结果 |
+| `--config` | 配置文件路径，默认 `config.yaml` |
+
+## 输出字段
+
+`id`、`full_name`、`name`、`owner`、`html_url`、`homepage`、`description`、`language`、`stargazers_count`、`forks_count`、`watchers_count`、`open_issues_count`、`size_kb`、`default_branch`、`topics`、`license`、`archived`、`fork`、`created_at`、`updated_at`、`pushed_at`
+
+## 拉取代理节点（ss / ssr / xray 等）
+
+`fetch_nodes.py` 可从 GitHub 公开节点仓库或订阅地址拉取节点，支持：
+`ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria`、`hysteria2/hy2`、`tuic`。
+
+```bash
+# 使用 config.yaml 中的 node_sources 配置
+python fetch_nodes.py --ca-bundle /etc/ssl/certs/ca-certificates.crt
+
+# 指定仓库（可重复），每个仓库最多取 8 个文件
+python fetch_nodes.py --repo freefq/free --repo aiboboxx/v2rayfree \
+  --max-files-per-repo 8 --ca-bundle /etc/ssl/certs/ca-certificates.crt
+
+# 直接拉取订阅地址（明文链接或 base64 订阅均可）
+python fetch_nodes.py --sub-url https://example.com/sub
+```
+
+输出目录默认 `nodes/`：
+
+| 文件 | 说明 |
+| --- | --- |
+| `nodes.json` | 节点明细：`protocol`、`name`、`server`、`port`、`raw` 等 |
+| `nodes.txt` | 纯链接列表，每行一个 |
+| `nodes_sub.txt` | 整体 Base64 的订阅内容，可直接导入 v2rayN / xray 等客户端 |
+
+配置项（`config.yaml`）：
+
+```yaml
+node_sources:            # GitHub 公开节点仓库（owner/repo）
+  - freefq/free
+node_sub_urls: []        # 订阅地址
+node_max_files_per_repo: 8
+node_output_dir: "nodes"
+node_output_name: "nodes"
+```
+
+说明：
+- 通过 GitHub Contents API 读取文件（raw.githubusercontent.com 被代理拦截时也可用），未认证 API 限 60 次/小时，建议设置 `GITHUB_TOKEN`。
+- 自动识别明文链接与整体 base64 订阅，按 `协议+服务器+端口+凭据` 去重。
+- 仅解析链接文本，不解析 Clash YAML 配置格式；也不探测节点连通性。
+- 请遵守当地法律法规及所在网络的使用政策。
+
+## GitHub Actions 每日自动运行
+
+工作流文件：`.github/workflows/fetch_nodes.yml`
+
+- 定时：每天 UTC 20:00（北京时间次日 04:00）自动运行
+- 手动：仓库 Actions 页面 → `Daily Fetch Proxy Nodes` → Run workflow，可临时输入仓库列表/订阅地址
+- 结果：提交 `nodes/` 下的 `nodes.json`、`nodes.txt`、`nodes_sub.txt` 回仓库，并上传 artifact（保留 90 天）
+
+启用步骤：
+1. 将本项目作为仓库根目录推送到 GitHub（确保 `main.py`、`fetch_nodes.py`、`requirements.txt` 在仓库根目录）。
+2. 仓库 Settings → Actions → General → Workflow permissions 选择 `Read and write permissions`（工作流已声明 `contents: write`，仍需仓库开关允许）。
+3. 默认使用内置 `GITHUB_TOKEN`（Actions 限速 1000 次/小时）；如需更高配额，在 Settings → Secrets 添加 `GH_TOKEN`，并把工作流中的 `secrets.GITHUB_TOKEN` 改为 `secrets.GH_TOKEN`。
+4. 修改 `config.yaml` 中的 `node_sources` 调整要拉取的仓库。
+
+注意：GitHub 会在仓库 60 天无活动时自动暂停定时工作流，手动触发一次或推送代码即可恢复。
+
+## 注意事项
+
+- Search API 单次查询最多返回 1000 条结果；需要更多时请拆分查询条件（例如按语言、star 区间）。
+- 默认开启增量合并：按 `full_name` 去重，新数据覆盖旧数据。如需完全覆盖请加 `--no-incremental`。
+- 遇到限速会自动等待配额重置（主限速按 `X-RateLimit-Reset`，次级限速按 `Retry-After`）。

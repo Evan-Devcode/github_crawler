@@ -1,0 +1,10 @@
+# 日志与缓存
+logs/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.log
+
+# 本地临时输出（nodes/ 需要提交回仓库，故不忽略）
+data_test/

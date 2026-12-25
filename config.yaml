@@ -1,0 +1,43 @@
+# GitHub 仓库爬虫配置（命令行参数会覆盖同名配置项）
+# Token 建议通过环境变量 GITHUB_TOKEN 设置，不要直接写在本文件里
+
+# 搜索条件
+query: "spark"
+language: "scala"
+min_stars: 100
+topics: []
+# topics 示例：
+#   - bigdata
+#   - sql
+
+# 排序与数量
+sort: "stars"          # stars / forks / updated
+order: "desc"          # asc / desc
+max_repos: 200         # 最多抓取条数（Search API 上限 1000）
+per_page: 100          # 每页条数（最大 100）
+
+# 请求控制
+timeout: 15            # 单次请求超时（秒）
+ca_bundle: ""          # 自定义 CA 证书包路径；企业代理环境可填 /etc/ssl/certs/ca-certificates.crt
+max_retries: 5         # 最大重试次数
+backoff_base: 2.0      # 指数退避基数（秒）
+min_interval: 2.0      # 请求最小间隔（秒），用于限速
+
+# 输出与日志
+output_dir: "data"
+output_name: "repos"
+log_level: "INFO"
+log_file: "logs/crawler.log"
+
+# ---- 代理节点拉取（fetch_nodes.py）----
+# 公开节点仓库列表（owner/repo），使用 --repo 时忽略本项
+node_sources:
+  - freefq/free
+  - aiboboxx/v2rayfree
+  - ripaojiedian/freenode
+  - ermaozi/get_subscribe
+# 额外订阅地址（支持明文链接或 base64 订阅）
+node_sub_urls: []
+node_max_files_per_repo: 8
+node_output_dir: "nodes"
+node_output_name: "nodes"

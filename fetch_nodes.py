@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""拉取公开代理节点命令行入口。
+
+从 GitHub 公开仓库、订阅 URL 拉取 ss / ssr / vmess / vless / trojan 等节点，
+解析、去重后生成：
+    nodes.json  节点明细（协议、名称、服务器、端口、原始链接）
+    nodes.txt   纯链接列表（每行一个）
+    sub.txt     Base64 订阅内容（可直接导入 v2rayN / xray 等客户端）
+
+示例：
+    python fetch_nodes.py --repo freefq/free --repo aiboboxx/v2rayfree \
+        --ca-bundle /etc/ssl/certs/ca-certificates.crt
+    python fetch_nodes.py --sub-url https://example.com/sub
+"""
+
+import argparse
+import base64
+import json
+import os
+import sys
+
+from crawler.client import GitHubAPIError, GitHubClient
+from crawler.config import Config
+from crawler.logger import setup_logger
+from crawler.node_fetcher import collect_nodes
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="从 GitHub 公开仓库/订阅地址拉取 ss/ssr/xray(vmess/vless) 等代理节点",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--config", default="config.yaml", help="YAML 配置文件路径")
+    parser.add_argument("--repo", dest="repos", action="append",
+                        help="GitHub 仓库（owner/repo），可重复指定；不传则使用配置文件 node_sources")
+    parser.add_argument("--sub-url", dest="sub_urls", action="append",
+                        help="订阅地址（明文或 base64），可重复指定；不传则使用配置文件 node_sub_urls")
+    parser.add_argument("--max-files-per-repo", type=int, help="每个仓库最多拉取的文件数")
+    parser.add_argument("--output-dir", help="输出目录")
+    parser.add_argument("--output-name", help="输出文件名（不含扩展名）")
+    parser.add_argument("--token", help="GitHub Token（建议改用环境变量 GITHUB_TOKEN）")
+    parser.add_argument("--ca-bundle", help="自定义 CA 证书包路径（企业代理环境使用）")
+    parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    return parser.parse_args()
+
+
+def save_nodes(nodes, output_dir: str, output_name: str) -> dict:
+    """保存节点输出文件，返回路径字典。"""
+    os.makedirs(output_dir, exist_ok=True)
+    json_path = os.path.join(output_dir, f"{output_name}.json")
+    txt_path = os.path.join(output_dir, f"{output_name}.txt")
+    sub_path = os.path.join(output_dir, f"{output_name}_sub.txt")
+
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(nodes, f, ensure_ascii=False, indent=2)
+
+    links = [n["raw"] for n in nodes]
+    with open(txt_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(links) + ("\n" if links else ""))
+
+    # 标准订阅格式：所有链接按行拼接后整体 Base64 编码
+    sub_content = base64.b64encode("\n".join(links).encode("utf-8")).decode("ascii")
+    with open(sub_path, "w", encoding="utf-8") as f:
+        f.write(sub_content)
+
+    return {"json": json_path, "txt": txt_path, "sub": sub_path, "count": len(nodes)}
+
+
+def main() -> int:
+    args = parse_args()
+    overrides = {
+        "token": args.token,
+        "ca_bundle": args.ca_bundle,
+        "node_output_dir": args.output_dir,
+        "node_output_name": args.output_name,
+        "log_level": args.log_level,
+    }
+    cfg = Config.load(args.config, overrides)
+
+    repos = args.repos if args.repos is not None else cfg.node_sources
+    sub_urls = args.sub_urls if args.sub_urls is not None else cfg.node_sub_urls
+    max_files = args.max_files_per_repo or cfg.node_max_files_per_repo
+    node_output_dir = args.output_dir or cfg.node_output_dir
+    node_output_name = args.output_name or cfg.node_output_name
+
+    logger = setup_logger(log_file=cfg.log_file, level=cfg.log_level)
+    if not repos and not sub_urls:
+        logger.error("未指定任何节点来源：请在 config.yaml 的 node_sources/node_sub_urls 中配置，"
+                     "或通过 --repo / --sub-url 指定")
+        return 2
+    if not cfg.token:
+        logger.warning("未配置 GITHUB_TOKEN：未认证 API 仅 60 次/小时，建议设置环境变量 GITHUB_TOKEN")
+
+    client = GitHubClient(
+        token=cfg.token,
+        timeout=cfg.timeout,
+        max_retries=cfg.max_retries,
+        backoff_base=cfg.backoff_base,
+        min_interval=cfg.min_interval,
+        ca_bundle=cfg.ca_bundle,
+        log_file=cfg.log_file,
+        log_level=cfg.log_level,
+    )
+
+    try:
+        nodes = collect_nodes(client, repos=repos, sub_urls=sub_urls,
+                              max_files_per_repo=max_files)
+    except GitHubAPIError as e:
+        logger.error("拉取失败: %s", e)
+        return 1
+
+    if not nodes:
+        logger.warning("未解析到任何节点")
+        return 0
+
+    result = save_nodes(nodes, node_output_dir, node_output_name)
+    logger.info("完成：共 %d 个节点", result["count"])
+    logger.info("JSON: %s", result["json"])
+    logger.info("TXT : %s", result["txt"])
+    logger.info("SUB : %s", result["sub"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
