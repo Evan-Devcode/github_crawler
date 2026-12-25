@@ -49,3 +49,12 @@ node_dynamic_queries: []
 node_dynamic_min_stars: 50    # 最低 star 数
 node_dynamic_days: 30         # 仅保留最近 N 天内推送过的仓库
 node_dynamic_max_repos: 8     # 最多动态发现仓库数
+
+# ---- 测速（speedtest.py）----
+speedtest_top_n: 100          # 每轮最多测速节点数；节点更多时按天随机轮测
+speedtest_concurrency: 8      # 并发数（每节点一个临时 sing-box 进程）
+speedtest_timeout: 8          # 单节点超时（秒）
+speedtest_max_bytes: 1048576  # 单节点最大下载字节数（约 1MB）
+speedtest_test_url: "https://speed.cloudflare.com/__down?bytes=1048576"
+speedtest_kernel_path: "bin/sing-box"   # 内核路径，不存在时自动从 GitHub Releases 下载
+speedtest_random_sample: true           # 超出 top_n 时随机轮测（按天固定种子）

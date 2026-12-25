@@ -146,13 +146,59 @@ python fetch_nodes.py --dynamic-query "free clash nodes" --dynamic-query "v2ray 
 - 仅解析链接文本，不解析 Clash YAML 配置格式；也不探测节点连通性。
 - 请遵守当地法律法规及所在网络的使用政策。
 
+## 节点可用性与测速（speedtest.py）
+
+基于 **sing-box 内核**做真实可用性 + 下载测速：
+
+- 为每个节点生成独立 sing-box 配置（本地随机端口 mixed 代理），启动临时进程
+- 通过代理请求测速 URL（默认 `https://speed.cloudflare.com/__down?bytes=1048576`），统计下载是否成功与速率
+- 测完立即终止进程；支持并发（默认 8），节点数超过 `top_n` 时按天随机轮测
+- 支持协议：`ss`、`vmess`、`vless`（含 reality）、`trojan`、`hysteria`、`hysteria2`、`tuic`；`ssr` 无 sing-box 原生支持，结果标记为 `unsupported protocol`
+- 内核不存在时自动从 GitHub Releases 下载到 `bin/sing-box`（约 30MB）
+
+```bash
+# 默认读取 nodes/nodes.json，测 100 个节点，并发 8
+python speedtest.py
+
+# 指定数量、超时、测速地址
+python speedtest.py --top 20 --concurrency 4 --timeout 6 \
+  --test-url "https://speed.cloudflare.com/__down?bytes=1048576"
+
+# 本地企业代理环境
+python speedtest.py --top 20 --ca-bundle /etc/ssl/certs/ca-certificates.crt
+```
+
+输出（前缀为 `output_name`，默认 `nodes`）：
+
+| 文件 | 说明 |
+| --- | --- |
+| `nodes_speed.json` | 全部被测节点结果：`usable`、`speed_kbps`、`downloaded_bytes`、`elapsed_ms`、`error`、`test_url`、`tested_at` |
+| `nodes_usable.json` | 可用节点，按速度降序 |
+| `nodes_usable.txt` | 可用节点链接（每行一个） |
+| `nodes_usable_sub.txt` | 可用节点 Base64 订阅（精简订阅，可直接导入客户端） |
+
+配置项（`config.yaml`）：
+
+```yaml
+speedtest_top_n: 100
+speedtest_concurrency: 8
+speedtest_timeout: 8
+speedtest_max_bytes: 1048576
+speedtest_test_url: "https://speed.cloudflare.com/__down?bytes=1048576"
+speedtest_kernel_path: "bin/sing-box"
+speedtest_random_sample: true
+```
+
+说明：700+ 节点全量测速耗时较长，建议每天测 Top N（如 100）或分批轮测；GitHub Actions 中已默认对 100 个节点测速（约 2~5 分钟）。
+
 ## GitHub Actions 每日自动运行
 
 工作流文件：`.github/workflows/fetch_nodes.yml`
 
 - 定时：每天 UTC 20:00（北京时间次日 04:00）自动运行
-- 手动：仓库 Actions 页面 → `Daily Fetch Proxy Nodes` → Run workflow，可临时输入仓库列表/订阅地址
-- 结果：提交 `nodes/` 下的 `nodes.json`、`nodes.txt`、`nodes_sub.txt` 回仓库，并上传 artifact（保留 90 天）
+- 手动：仓库 Actions 页面 → `Daily Fetch Proxy Nodes` → Run workflow，可临时输入仓库列表/订阅地址/测速节点数
+- 流程：拉取解析节点 → 可用性测速（默认 100 个节点）→ 提交结果
+- 结果：提交 `nodes/` 下的 `nodes.json`/`nodes.txt`/`nodes_sub.txt` 以及 `nodes_speed.json`/`nodes_usable.json`/`nodes_usable.txt`/`nodes_usable_sub.txt`，并上传 artifact（保留 90 天）
 
 启用步骤：
 1. 将本项目作为仓库根目录推送到 GitHub（确保 `main.py`、`fetch_nodes.py`、`requirements.txt` 在仓库根目录）。

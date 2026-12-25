@@ -39,6 +39,14 @@ DEFAULT_CONFIG = {
     "node_dynamic_min_stars": 50,   # 动态发现仓库的最低 star 数
     "node_dynamic_days": 30,        # 仅保留最近 N 天内有推送的仓库
     "node_dynamic_max_repos": 8,    # 动态发现的最大仓库数
+    # ---- 测速（speedtest.py）----
+    "speedtest_top_n": 100,              # 每轮最多测速的节点数
+    "speedtest_concurrency": 8,          # 并发测速数（每个节点一个临时内核进程）
+    "speedtest_timeout": 8,              # 单节点超时（秒）
+    "speedtest_max_bytes": 1048576,      # 单节点最大下载字节数（达到即停止）
+    "speedtest_test_url": "https://speed.cloudflare.com/__down?bytes=1048576",
+    "speedtest_kernel_path": "bin/sing-box",  # sing-box 内核路径，不存在时自动下载
+    "speedtest_random_sample": True,     # 节点数超过 top_n 时按天随机轮测
 }
 
 
@@ -74,6 +82,13 @@ class Config:
     node_dynamic_min_stars: int = 50
     node_dynamic_days: int = 30
     node_dynamic_max_repos: int = 8
+    speedtest_top_n: int = 100
+    speedtest_concurrency: int = 8
+    speedtest_timeout: int = 8
+    speedtest_max_bytes: int = 1048576
+    speedtest_test_url: str = "https://speed.cloudflare.com/__down?bytes=1048576"
+    speedtest_kernel_path: str = "bin/sing-box"
+    speedtest_random_sample: bool = True
 
     @classmethod
     def load(cls, config_path: Optional[str] = None, overrides: Optional[dict] = None) -> "Config":
@@ -111,6 +126,10 @@ class Config:
         data["node_dynamic_min_stars"] = max(0, int(data.get("node_dynamic_min_stars") or 0))
         data["node_dynamic_days"] = max(1, int(data.get("node_dynamic_days") or 30))
         data["node_dynamic_max_repos"] = max(1, int(data.get("node_dynamic_max_repos") or 8))
+        data["speedtest_top_n"] = max(1, int(data.get("speedtest_top_n") or 100))
+        data["speedtest_concurrency"] = max(1, int(data.get("speedtest_concurrency") or 8))
+        data["speedtest_timeout"] = max(1, int(data.get("speedtest_timeout") or 8))
+        data["speedtest_max_bytes"] = max(1, int(data.get("speedtest_max_bytes") or 1048576))
 
         fields = {f for f in cls.__dataclass_fields__}
         return cls(**{k: v for k, v in data.items() if k in fields})

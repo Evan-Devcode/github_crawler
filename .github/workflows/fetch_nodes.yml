@@ -14,6 +14,10 @@ on:
         description: "逗号分隔的订阅地址（可选）"
         required: false
         default: ""
+      speedtest_top_n:
+        description: "测速节点数量（留空则使用 config.yaml 的 speedtest_top_n）"
+        required: false
+        default: ""
 
 permissions:
   contents: write   # 允许将结果提交回仓库
@@ -65,6 +69,17 @@ jobs:
             done
           fi
           python fetch_nodes.py "${args[@]}"
+
+      - name: 可用性测速
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SPEEDTEST_TOP_N: ${{ inputs.speedtest_top_n }}
+        run: |
+          if [ -n "$SPEEDTEST_TOP_N" ]; then
+            python speedtest.py --top "$SPEEDTEST_TOP_N"
+          else
+            python speedtest.py
+          fi
 
       - name: 提交结果到仓库
         run: |

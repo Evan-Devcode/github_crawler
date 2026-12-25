@@ -8,3 +8,6 @@ venv/
 
 # 本地临时输出（nodes/ 需要提交回仓库，故不忽略）
 data_test/
+
+# sing-box 内核二进制
+bin/
