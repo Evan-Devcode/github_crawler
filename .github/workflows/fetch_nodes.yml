@@ -237,17 +237,17 @@ jobs:
       cancel-in-progress: false
 
     steps:
-      - name: 下载待发布文件
-        uses: actions/download-artifact@v4
-        with:
-          name: publish-files
-          path: incoming
-
       - name: 检出站点组装脚本
         uses: actions/checkout@v4
         with:
           sparse-checkout: scripts
           sparse-checkout-cone-mode: false
+
+      - name: 下载待发布文件
+        uses: actions/download-artifact@v4
+        with:
+          name: publish-files
+          path: incoming
 
       - name: 组装静态订阅站点
         run: python scripts/build_site.py incoming site
