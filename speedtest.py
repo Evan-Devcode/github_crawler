@@ -176,12 +176,13 @@ def main() -> int:
 
         # 2. 候选复测（主目标 + 可选非 Cloudflare 第二目标）
         if cfg.speedtest_confirm_candidates > 0 and not args.no_confirm:
-            # 候选按多样性预选（每凭据/服务器最多 2 条），避免前 N 被同账号变体占满
+            # 候选按多样性预选（每凭据/服务器最多 4 条），避免前 N 被同账号变体占满
             cand_cfg = dataclasses.replace(
                 cfg,
                 speedtest_output_top_n=cfg.speedtest_confirm_candidates,
-                speedtest_top_max_per_credential=max(2, cfg.speedtest_top_max_per_credential),
-                speedtest_top_max_per_server=max(2, cfg.speedtest_top_max_per_server),
+                speedtest_top_max_per_credential=max(4, cfg.speedtest_top_max_per_credential),
+                speedtest_top_max_per_server=max(4, cfg.speedtest_top_max_per_server),
+                speedtest_top_max_per_asn=max(10, cfg.speedtest_top_max_per_asn),
             )
             candidates = select_top_nodes(full_usable, cand_cfg)
             cand_ids = {r["node_id"] for r in candidates}
