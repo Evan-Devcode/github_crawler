@@ -81,6 +81,27 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 | `nodes/nodes_meta.json` | run_id、生成时间、完整状态、内核版本、计数与平均速度 |
 | `nodes/nodes_speed.json` | 全部节点明细，作为 artifact 上传，不每日提交进 Git |
 
+## 订阅地址
+
+仓库为 public，以下地址可直接填入 v2rayN / xray 等客户端（内容为整体 Base64，Top50 按速度降序）：
+
+| 类型 | URL | 说明 |
+| --- | --- | --- |
+| Raw 主订阅 | `https://raw.githubusercontent.com/Evan-Devcode/github_crawler/main/nodes/nodes_top50_sub.txt` | 立即可用，约 5 分钟缓存 |
+| Pages 主订阅 | `https://evan-devcode.github.io/github_crawler/nodes_top50_sub.txt` | 约 10 分钟缓存 |
+| Pages 短链接 | `https://evan-devcode.github.io/github_crawler/sub.txt` | 与主订阅同内容 |
+| 兼容别名（Raw） | `https://raw.githubusercontent.com/Evan-Devcode/github_crawler/main/nodes/nodes_usable_sub.txt` | 兼容旧地址 |
+| 兼容别名（Pages） | `https://evan-devcode.github.io/github_crawler/nodes_usable_sub.txt` | 同内容 |
+| 明文/查看 | `.../nodes_top50.txt`、`.../nodes_top50.json`、`.../nodes_meta.json` | 人工查看与调试 |
+| 备用 CDN（jsDelivr） | `https://cdn.jsdelivr.net/gh/Evan-Devcode/github_crawler@main/nodes/nodes_top50_sub.txt` | 缓存可能长达 12h，仅备用 |
+
+订阅页（GitHub Pages）：`https://evan-devcode.github.io/github_crawler/`
+
+说明：
+- 每日 UTC 20:00（北京时间 04:00）自动更新；也可在 Actions 页手动触发。
+- Raw 约 5 分钟生效、Pages 约 10 分钟生效；刚更新后若客户端读到旧内容，等待缓存过期或临时在 URL 后加 `?v=<generated_at 时间戳>` 刷新（部分客户端会校验 URL）。
+- 仓库必须保持 public，否则 raw/Pages 订阅无法匿名访问。
+
 ## GitHub Actions 每日自动运行
 
 工作流：`.github/workflows/fetch_nodes.yml`，拆分为 `generate` 与 `publish` 两个作业。
@@ -90,6 +111,7 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 - 流程：
   1. `generate`：拉取节点 → 缓存/下载 sing-box → 全量测速（限时 15 分钟）→ 校验 Top50 → 上传诊断 artifact（含全量结果）与待发布文件
   2. `publish`：仅在 `generate` 成功且 `publish != false` 时运行；检出最新 main，比较 `generated_at` 防止旧覆盖新，只提交 Top50/usable/meta 文件，推送冲突自动重试
+  3. `pages`：仅当 publish 判定需要发布且提交成功/已一致时运行；`scripts/build_site.py` 把 Top50 订阅文件组装为静态站点并部署到 GitHub Pages（需仓库已开启 Pages，Source 为 GitHub Actions）
 - 失败或不足 50 个可用节点时工作流失败，远端旧发布文件保持不变
 - 建议在首次启用前先用 `workflow_dispatch` + `publish=false` 跑一次全量确认耗时与结果
 

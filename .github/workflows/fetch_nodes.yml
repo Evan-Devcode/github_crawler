@@ -131,11 +131,13 @@ jobs:
 
   publish:
     needs: generate
-    if: success() && inputs.publish != 'false'
+    if: success() && inputs.publish != 'false' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      should_deploy: ${{ steps.gate.outputs.decide == 'true' && steps.commit.outputs.committed == 'true' }}
 
     steps:
       - name: 检出最新主分支
@@ -150,25 +152,36 @@ jobs:
           name: publish-files
           path: incoming
 
-      - name: 提交发布结果（冲突重试）
+      - name: 判断是否发布
+        id: gate
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           SRC_DIR=$(dirname "$(find incoming -name 'nodes_meta.json' | head -n 1)")
+          echo "src_dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
           export NEW_META="$SRC_DIR/nodes_meta.json"
-          if ! python - <<'PY'
+          decide=$(python - <<'PY'
           import json, os, sys
           new_meta = json.load(open(os.environ["NEW_META"]))
+          decide = "true"
           if os.path.exists("nodes/nodes_meta.json"):
               old_meta = json.load(open("nodes/nodes_meta.json"))
               if str(old_meta.get("generated_at", "")) > str(new_meta.get("generated_at", "")):
-                  print("仓库中已有更新的结果，跳过本次发布")
-                  sys.exit(1)
-          print("本次生成时间:", new_meta.get("generated_at"))
+                  print("仓库中已有更新的结果，跳过本次发布", file=sys.stderr)
+                  decide = "false"
+          print(f"本次生成时间: {new_meta.get('generated_at')}", file=sys.stderr)
+          print(decide)
           PY
-          then
-            exit 0
-          fi
+          )
+          echo "decide=$decide" >> "$GITHUB_OUTPUT"
+          echo "发布判定: decide=$decide"
+
+      - name: 提交发布结果（冲突重试）
+        id: commit
+        if: steps.gate.outputs.decide == 'true'
+        env:
+          SRC_DIR: ${{ steps.gate.outputs.src_dir }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp -f "$SRC_DIR"/nodes_top50.json "$SRC_DIR"/nodes_top50.txt "$SRC_DIR"/nodes_top50_sub.txt \
                 "$SRC_DIR"/nodes_usable.json "$SRC_DIR"/nodes_usable.txt "$SRC_DIR"/nodes_usable_sub.txt \
                 "$SRC_DIR"/nodes_meta.json nodes/
@@ -176,12 +189,14 @@ jobs:
                   nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
                   nodes/nodes_meta.json
           if git diff --cached --quiet; then
-            echo "发布内容无变化，跳过提交"
+            echo "committed=true" >> "$GITHUB_OUTPUT"
+            echo "发布内容无变化，跳过提交（Pages 将追平当前内容）"
             exit 0
           fi
           git commit -m "chore: 每日更新 Top50 可用节点 $(date -u +%F)"
           for attempt in 1 2 3; do
             if git push origin HEAD:main; then
+              echo "committed=true" >> "$GITHUB_OUTPUT"
               echo "推送成功"
               exit 0
             fi
@@ -195,6 +210,7 @@ jobs:
                     nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
                     nodes/nodes_meta.json
             if git diff --cached --quiet; then
+              echo "committed=true" >> "$GITHUB_OUTPUT"
               echo "重试后无变化，跳过提交"
               exit 0
             fi
@@ -203,3 +219,47 @@ jobs:
           done
           echo "推送重试 3 次仍失败" >&2
           exit 1
+
+  pages:
+    needs: [generate, publish]
+    if: always() && needs.generate.result == 'success' && needs.publish.outputs.should_deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+
+    steps:
+      - name: 下载待发布文件
+        uses: actions/download-artifact@v4
+        with:
+          name: publish-files
+          path: incoming
+
+      - name: 检出站点组装脚本
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+          sparse-checkout-cone-mode: false
+
+      - name: 组装静态订阅站点
+        run: python scripts/build_site.py incoming site
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传 Pages 产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
