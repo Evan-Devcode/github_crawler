@@ -77,6 +77,24 @@ class Config:
     speedtest_verify_url: str = "https://proof.ovh.net/files/10Mb.dat"
     speedtest_top_max_per_credential: int = 1
     speedtest_top_max_per_server: int = 1
+    speedtest_top_max_per_asn: int = 5
+    # ---- 地域感知（优先 HK/JP/SG/TW/KR，降低美国西海岸权重）----
+    speedtest_geo_enabled: bool = True
+    speedtest_preferred_countries: list = field(
+        default_factory=lambda: ["HK", "JP", "SG", "TW", "KR"]
+    )
+    speedtest_us_west_regions: list = field(
+        default_factory=lambda: ["California", "Oregon", "Washington", "Nevada", "Arizona"]
+    )
+    speedtest_geo_factor_preferred: float = 1.5
+    speedtest_geo_factor_us_west: float = 0.5
+    speedtest_geo_factor_us_other: float = 0.7
+    speedtest_geo_factor_default: float = 1.0
+    speedtest_geo_factor_unknown: float = 0.9
+    speedtest_geo_api_url: str = (
+        "http://ip-api.com/batch?fields="
+        "status,message,country,countryCode,region,regionName,city,isp,org,as,asname,hosting,query"
+    )
 
     @classmethod
     def load(cls, config_path: Optional[str] = None, overrides: Optional[dict] = None) -> "Config":
@@ -131,6 +149,7 @@ class Config:
             "speedtest_max_bytes", "speedtest_budget_seconds",
             "speedtest_confirm_candidates", "speedtest_confirm_concurrency",
             "speedtest_top_max_per_credential", "speedtest_top_max_per_server",
+            "speedtest_top_max_per_asn",
         ]
         for k in int_fields:
             try:
@@ -138,7 +157,12 @@ class Config:
             except (TypeError, ValueError):
                 raise ValueError(f"配置项 {k} 必须为整数: {d.get(k)!r}")
 
-        float_fields = ["backoff_base", "min_interval", "node_api_min_interval"]
+        float_fields = [
+            "backoff_base", "min_interval", "node_api_min_interval",
+            "speedtest_geo_factor_preferred", "speedtest_geo_factor_us_west",
+            "speedtest_geo_factor_us_other", "speedtest_geo_factor_default",
+            "speedtest_geo_factor_unknown",
+        ]
         for k in float_fields:
             try:
                 d[k] = float(d.get(k))
@@ -147,7 +171,7 @@ class Config:
 
         bool_fields = [
             "node_raw_first", "node_merge_previous", "node_dynamic_enabled",
-            "speedtest_tls_verify",
+            "speedtest_tls_verify", "speedtest_geo_enabled",
         ]
         for k in bool_fields:
             v = d.get(k)
@@ -156,7 +180,10 @@ class Config:
             else:
                 d[k] = bool(v)
 
-        for k in ("topics", "node_sources", "node_sub_urls", "node_dynamic_queries"):
+        for k in (
+            "topics", "node_sources", "node_sub_urls", "node_dynamic_queries",
+            "speedtest_preferred_countries", "speedtest_us_west_regions",
+        ):
             d[k] = list(d.get(k) or [])
 
         if d["speedtest_mode"] not in ("full",):
@@ -188,4 +215,5 @@ class Config:
         d["speedtest_confirm_concurrency"] = max(1, d["speedtest_confirm_concurrency"])
         d["speedtest_top_max_per_credential"] = max(1, d["speedtest_top_max_per_credential"])
         d["speedtest_top_max_per_server"] = max(1, d["speedtest_top_max_per_server"])
+        d["speedtest_top_max_per_asn"] = max(1, d["speedtest_top_max_per_asn"])
         return d

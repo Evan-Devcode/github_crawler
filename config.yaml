@@ -75,3 +75,13 @@ speedtest_verify_url: "https://proof.ovh.net/files/10Mb.dat"
 # Top50 去重配额：同一凭据/同一服务器最多入选数量
 speedtest_top_max_per_credential: 1
 speedtest_top_max_per_server: 1
+speedtest_top_max_per_asn: 5
+# 地域感知权重：优先 HK/JP/SG/TW/KR，降低美国西海岸/其他美国权重
+speedtest_geo_enabled: true
+speedtest_preferred_countries: ["HK", "JP", "SG", "TW", "KR"]
+speedtest_us_west_regions: ["California", "Oregon", "Washington", "Nevada", "Arizona"]
+speedtest_geo_factor_preferred: 1.5
+speedtest_geo_factor_us_west: 0.5
+speedtest_geo_factor_us_other: 0.7
+speedtest_geo_factor_default: 1.0
+speedtest_geo_factor_unknown: 0.9

@@ -132,6 +132,14 @@ def _base_result(node: dict, test_url: str, stage: str) -> dict:
         "tls_insecure": False,
         "compat_shadowrocket": False,
         "rank_score": 0.0,
+        "geo_ip": node.get("geo_ip", ""),
+        "geo_country": node.get("geo_country", ""),
+        "geo_region": node.get("geo_region", ""),
+        "geo_city": node.get("geo_city", ""),
+        "geo_asn": node.get("geo_asn", ""),
+        "geo_org": node.get("geo_org", ""),
+        "geo_hosting": bool(node.get("geo_hosting", False)),
+        "geo_factor": float(node.get("geo_factor", 1.0) or 1.0),
         "last_seen": node.get("last_seen", ""),
         "error_code": "",
         "error": "",
@@ -542,7 +550,8 @@ def rank_usable(results: List[dict]) -> List[dict]:
     for r in items:
         speed = float(r.get("speed_kbps", 0.0))
         ttfb = float(r.get("ttfb_ms", 0.0) or 0.0)
-        r["rank_score"] = round(speed / (1.0 + ttfb / 1000.0), 1)
+        geo = float(r.get("geo_factor", 1.0) or 1.0)
+        r["rank_score"] = round(speed / (1.0 + ttfb / 1000.0) * geo, 1)
     items.sort(key=lambda r: (
         -r.get("rank_score", 0.0), -r.get("speed_kbps", 0.0), r.get("ttfb_ms", 0.0),
     ))
@@ -555,6 +564,7 @@ def select_top_nodes(usable: List[dict], cfg) -> List[dict]:
     identities = set()
     cred_counts: dict = {}
     server_counts: dict = {}
+    asn_counts: dict = {}
     for r in usable:
         node = parse_node(r.get("raw") or "")
         if not node:
@@ -562,16 +572,21 @@ def select_top_nodes(usable: List[dict], cfg) -> List[dict]:
         ident = identity_key(node)
         cred = credential_key(node)
         server = str(r.get("server") or node.get("server") or "").lower()
+        asn = str(r.get("geo_asn") or "")
         if ident in identities:
             continue
         if cred_counts.get(cred, 0) >= cfg.speedtest_top_max_per_credential:
             continue
         if server_counts.get(server, 0) >= cfg.speedtest_top_max_per_server:
             continue
+        if asn and asn_counts.get(asn, 0) >= cfg.speedtest_top_max_per_asn:
+            continue
         selected.append(r)
         identities.add(ident)
         cred_counts[cred] = cred_counts.get(cred, 0) + 1
         server_counts[server] = server_counts.get(server, 0) + 1
+        if asn:
+            asn_counts[asn] = asn_counts.get(asn, 0) + 1
         if len(selected) >= cfg.speedtest_output_top_n:
             break
     return selected
@@ -596,6 +611,7 @@ def validate_top(top: List[dict], cfg) -> None:
     identities = set()
     cred_counts: dict = {}
     server_counts: dict = {}
+    asn_counts: dict = {}
     for r in top:
         node = parse_node(r.get("raw") or "")
         if not node:
@@ -612,6 +628,11 @@ def validate_top(top: List[dict], cfg) -> None:
         server_counts[server] = server_counts.get(server, 0) + 1
         if server_counts[server] > cfg.speedtest_top_max_per_server:
             raise SpeedtestValidationError("Top 列表超出同服务器配额")
+        asn = str(r.get("geo_asn") or "")
+        if asn:
+            asn_counts[asn] = asn_counts.get(asn, 0) + 1
+            if asn_counts[asn] > cfg.speedtest_top_max_per_asn:
+                raise SpeedtestValidationError("Top 列表超出同 ASN 配额")
 
 
 def publish_results(all_results: List[dict], top_nodes: List[dict], meta: dict,

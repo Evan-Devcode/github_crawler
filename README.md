@@ -73,6 +73,11 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 - **去重与多样性**：Top50 强制唯一连接身份（协议+服务器+端口+凭据），同一凭据/同一服务器最多入选 `speedtest_top_max_per_credential`/`speedtest_top_max_per_server`（默认 1）；避免一个账号的多个变体刷满榜单。
 - **批量共享内核**：每批 32 个节点共用一个 sing-box 进程（独立端口 + 显式路由规则，默认出口阻断），批次启动失败时二分拆批定位非法出站；连续单节点失败判定内核基础设施错误并中止。
 - **稳态测速与指标**：扣除 64KiB 预热后按后段正文时间计算 `speed_kbps`，避免短突发高估；记录 `ttfb_ms`、`download_ms`、`speed_complete`、`error_code` 等。Top 排序要求 `speed_complete=true`，按 `speed_kbps / (1 + ttfb_ms/1000)` 综合排序；未完整下载的节点不参与 Top 选择。
+- **地域感知排名（面向国内网络）**：通过 ip-api 批量查询节点服务器 IP 的国家/地区/ASN，对综合分加权：
+  - 优先 `HK/JP/SG/TW/KR`（默认 ×1.5）；
+  - 美国西海岸（California/Oregon/Washington/Nevada/Arizona）×0.5，美国其他 ×0.7，其他地区 ×1.0，查询失败/未知 ×0.9；
+  - Top50 限制同一 ASN 最多 `speedtest_top_max_per_asn`（默认 5）个；
+  - 查询失败自动快速降级为未知权重，不影响主流程；可用 `--no-geo` 关闭。
 - **多目标复测**：第一轮全量后对前 100 个候选复测；复测阶段还会用第二目标 `speedtest_verify_url`（默认 OVH 非 Cloudflare，不可达时自动跳过）交叉验证，只有两个目标都可用才算通过，速度取两者较小值，降低 Cloudflare 同网偏差。
 - **校验与原子发布**：先写暂存目录，校验 Top50 恰好 50 个唯一可用/兼容节点且满足去重配额后逐文件原子替换，meta 最后写入；任何失败保留旧文件且不提交。
 - **内核**：固定版本（`speedtest_kernel_version`），按版本 URL 下载并校验可执行，临时文件自动清理；Actions 中缓存 `bin/sing-box`。

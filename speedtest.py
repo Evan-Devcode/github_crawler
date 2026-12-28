@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timezone
 
 from crawler.config import Config
+from crawler.geo import enrich_nodes_geo
 from crawler.logger import setup_logger
 from crawler.nodes import (
     credential_key,
@@ -49,6 +50,7 @@ def parse_args():
     parser.add_argument("--kernel", help="sing-box 内核路径")
     parser.add_argument("--no-kernel-download", action="store_true", help="内核不存在时不自动下载")
     parser.add_argument("--skip-url-check", action="store_true", help="跳过测速目标直连预检（调试用）")
+    parser.add_argument("--no-geo", action="store_true", help="禁用地缘归属查询（调试用）")
     parser.add_argument("--no-confirm", action="store_true", help="跳过 Top 候选复测")
     parser.add_argument("--limit", type=int, help="只取输入前 N 个节点（调试用）")
     parser.add_argument("--top", type=int, help="输出 Top N（默认 config speedtest_output_top_n）")
@@ -89,6 +91,8 @@ def main() -> int:
         "ca_bundle": args.ca_bundle,
         "log_level": args.log_level,
     }
+    if args.no_geo:
+        overrides["speedtest_geo_enabled"] = False
     try:
         cfg = Config.load(args.config, overrides)
     except ValueError as e:
@@ -119,6 +123,9 @@ def main() -> int:
     for n in nodes:
         if not n.get("node_id"):
             n["node_id"] = compute_node_id(n)
+
+    # 地域归属标注（优先 HK/JP/SG/TW/KR，降低美国西海岸权重）
+    enrich_nodes_geo(nodes, cfg, logger=logger)
 
     try:
         kernel = ensure_kernel(
@@ -252,12 +259,17 @@ def main() -> int:
         elapsed = time.monotonic() - start_ts
         summary = summarize_results(all_results, top_nodes)
         top_idents, top_creds, top_servers = set(), set(), set()
+        top_asns, top_countries = set(), {}
         for r in top_nodes:
             node = parse_node(r.get("raw") or "")
             if node:
                 top_idents.add(identity_key(node))
                 top_creds.add(credential_key(node))
             top_servers.add(str(r.get("server", "")).lower())
+            if r.get("geo_asn"):
+                top_asns.add(r["geo_asn"])
+            cc = str(r.get("geo_country") or "UNKNOWN").upper() or "UNKNOWN"
+            top_countries[cc] = top_countries.get(cc, 0) + 1
         meta = {
             "run_id": run_id,
             "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -265,6 +277,7 @@ def main() -> int:
             "kernel_version": cfg.speedtest_kernel_version,
             "test_url": cfg.speedtest_test_url,
             "verify_url": verify_url,
+            "geo_enabled": cfg.speedtest_geo_enabled,
             "pool_count": len(nodes),
             "supported_count": summary["tested"],
             "tested_count": summary["tested"],
@@ -274,6 +287,8 @@ def main() -> int:
             "top_unique_identities": len(top_idents),
             "top_unique_credentials": len(top_creds),
             "top_unique_servers": len(top_servers),
+            "top_unique_asns": len(top_asns),
+            "top_by_country": top_countries,
             "compat_excluded_count": sum(
                 1 for r in all_results if r.get("error_code") == "compat_excluded"
             ),
