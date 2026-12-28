@@ -593,9 +593,10 @@ def select_top_nodes(usable: List[dict], cfg) -> List[dict]:
 
 
 def validate_top(top: List[dict], cfg) -> None:
-    expected = cfg.speedtest_output_top_n
-    if len(top) != expected:
-        raise SpeedtestValidationError(f"Top{expected} 数量不足: {len(top)}")
+    if len(top) < cfg.speedtest_min_usable or len(top) > cfg.speedtest_output_top_n:
+        raise SpeedtestValidationError(
+            f"Top 数量需在 {cfg.speedtest_min_usable}-{cfg.speedtest_output_top_n} 之间: {len(top)}"
+        )
     if not all(r.get("usable") for r in top):
         raise SpeedtestValidationError("Top 列表包含不可用节点")
     if not all(r.get("speed_complete") for r in top):

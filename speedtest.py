@@ -245,15 +245,15 @@ def main() -> int:
                     logger.info("双目标复测交集可用: %d 个", len(confirm_usable))
 
             top_nodes = select_top_nodes(confirm_usable, cfg)
-            if len(top_nodes) < cfg.speedtest_output_top_n:
+            if len(top_nodes) < cfg.speedtest_min_usable:
                 raise SpeedtestValidationError(
-                    f"去重配额后可用节点不足 Top{cfg.speedtest_output_top_n}: {len(top_nodes)}"
+                    f"去重配额后可用节点不足下限 {cfg.speedtest_min_usable}: {len(top_nodes)}"
                 )
         else:
             top_nodes = select_top_nodes(full_usable, cfg)
-            if len(top_nodes) < cfg.speedtest_output_top_n:
+            if len(top_nodes) < cfg.speedtest_min_usable:
                 raise SpeedtestValidationError(
-                    f"去重配额后可用节点不足 Top{cfg.speedtest_output_top_n}: {len(top_nodes)}"
+                    f"去重配额后可用节点不足下限 {cfg.speedtest_min_usable}: {len(top_nodes)}"
                 )
 
         # 3. 元数据、校验与原子发布

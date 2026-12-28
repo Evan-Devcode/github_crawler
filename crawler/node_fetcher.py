@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from .client import GitHubAPIError, GitHubClient
-from .nodes import dedup_key, node_id, parse_content, parse_node
+from .nodes import dedup_key, identity_key, node_id, parse_content, parse_node
 
 # 动态发现节点仓库的默认搜索词
 DEFAULT_DYNAMIC_QUERIES = [
@@ -309,22 +309,36 @@ def merge_node_pool(new_nodes: List[dict], existing: List[dict], cfg,
             dropped_expired += 1
 
     nodes = list(kept.values())
+    from .outbound import build_outbound_ex
+    existing_ids = {n.get("node_id") for n in (existing or []) if isinstance(n, dict)}
+
+    def _keep_priority(node: dict) -> tuple:
+        valid = 1 if build_outbound_ex(node.get("raw") or "")["status"] == "ok" else 0
+        known = 1 if node.get("node_id") in existing_ids else 0
+        return (valid, known, str(node.get("last_seen") or ""))
+
+    # 同一真实身份（服务器+端口+凭据）仅保留少量最优变体，避免池容量被同账号占满
+    groups: dict = {}
+    for node in nodes:
+        groups.setdefault(identity_key(node), []).append(node)
+    deduped: List[dict] = []
+    variants_dropped = 0
+    for group in groups.values():
+        group.sort(key=_keep_priority, reverse=True)
+        keep = group[: cfg.node_max_variants_per_identity]
+        variants_dropped += len(group) - len(keep)
+        deduped.extend(keep)
+    nodes = deduped
+
     if len(nodes) > cfg.node_pool_max:
-        from .outbound import build_outbound_ex
-        existing_ids = {n.get("node_id") for n in (existing or []) if isinstance(n, dict)}
-
-        def _keep_priority(node: dict) -> tuple:
-            valid = 1 if build_outbound_ex(node.get("raw") or "")["status"] == "ok" else 0
-            known = 1 if node.get("node_id") in existing_ids else 0
-            return (valid, known, str(node.get("last_seen") or ""))
-
         nodes.sort(key=_keep_priority, reverse=True)
         dropped = len(nodes) - cfg.node_pool_max
         nodes = nodes[: cfg.node_pool_max]
         if logger:
             logger.warning("节点池超过上限 %d，按有效性/历史优先淘汰 %d 个", cfg.node_pool_max, dropped)
-    if logger and dropped_expired:
-        logger.info("合并节点池：过期淘汰 %d 个", dropped_expired)
+    if logger and (variants_dropped or dropped_expired):
+        logger.info("合并节点池：过期淘汰 %d 个，同身份变体裁剪 %d 个，保留 %d 个",
+                    dropped_expired, variants_dropped, len(nodes))
     return nodes
 
 

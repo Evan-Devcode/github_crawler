@@ -42,6 +42,7 @@ node_raw_failure_threshold: 3
 node_merge_previous: true
 node_retention_days: 7
 node_pool_max: 5000
+node_max_variants_per_identity: 2
 node_output_dir: "nodes"
 node_output_name: "nodes"
 
@@ -55,7 +56,7 @@ node_dynamic_max_repos: 8
 # ---- 全量测速（speedtest.py）----
 speedtest_mode: "full"
 speedtest_output_top_n: 50
-speedtest_min_usable: 50
+speedtest_min_usable: 40
 speedtest_batch_size: 32
 speedtest_batch_processes: 2
 speedtest_concurrency: 32

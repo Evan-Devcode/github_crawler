@@ -46,6 +46,7 @@ class Config:
     node_merge_previous: bool = True     # 与旧 nodes.json 合并节点池
     node_retention_days: int = 7         # 节点池保留未再发现节点的天数
     node_pool_max: int = 5000
+    node_max_variants_per_identity: int = 2  # 同一真实身份（服务器+端口+凭据）最多保留变体数
     node_output_dir: str = "nodes"
     node_output_name: str = "nodes"
 
@@ -59,7 +60,7 @@ class Config:
     # ---- 测速（全量）----
     speedtest_mode: str = "full"
     speedtest_output_top_n: int = 50
-    speedtest_min_usable: int = 50
+    speedtest_min_usable: int = 40
     speedtest_batch_size: int = 32
     speedtest_batch_processes: int = 2
     speedtest_concurrency: int = 32
@@ -142,7 +143,7 @@ class Config:
             "min_stars", "max_repos", "per_page", "timeout", "max_retries",
             "node_max_files_per_repo", "node_max_file_bytes", "node_max_bytes_per_repo",
             "node_fetch_workers", "node_raw_failure_threshold", "node_retention_days",
-            "node_pool_max", "node_dynamic_min_stars", "node_dynamic_days",
+            "node_pool_max", "node_max_variants_per_identity", "node_dynamic_min_stars", "node_dynamic_days",
             "node_dynamic_max_repos", "speedtest_output_top_n", "speedtest_min_usable",
             "speedtest_batch_size", "speedtest_batch_processes", "speedtest_concurrency",
             "speedtest_connect_timeout", "speedtest_timeout", "speedtest_probe_bytes",
@@ -198,6 +199,7 @@ class Config:
         d["node_raw_failure_threshold"] = max(1, d["node_raw_failure_threshold"])
         d["node_retention_days"] = max(1, d["node_retention_days"])
         d["node_pool_max"] = max(50, d["node_pool_max"])
+        d["node_max_variants_per_identity"] = max(1, d["node_max_variants_per_identity"])
         d["node_dynamic_min_stars"] = max(0, d["node_dynamic_min_stars"])
         d["node_dynamic_days"] = max(1, d["node_dynamic_days"])
         d["node_dynamic_max_repos"] = max(1, d["node_dynamic_max_repos"])

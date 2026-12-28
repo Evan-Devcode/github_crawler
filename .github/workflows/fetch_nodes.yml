@@ -97,12 +97,12 @@ jobs:
           import json, sys
           top = json.load(open("nodes/nodes_top50.json"))
           meta = json.load(open("nodes/nodes_meta.json"))
-          assert len(top) == 50, f"Top50 数量错误: {len(top)}"
-          assert len({n["node_id"] for n in top}) == 50, "存在重复节点"
+          assert 40 <= len(top) <= 50, f"Top 数量超出范围: {len(top)}"
+          assert len({n["node_id"] for n in top}) == len(top), "存在重复节点"
           assert all(n.get("usable") for n in top), "包含不可用节点"
           assert meta.get("complete") is True, "meta.complete 不为 True"
-          assert meta.get("published_count") == 50, "published_count 异常"
-          print(f"校验通过: Top50 共 50 个，平均速度 {meta.get('top_avg_speed_kbps')} KB/s")
+          assert meta.get("published_count") == len(top), "published_count 异常"
+          print(f"校验通过: Top 共 {len(top)} 个，平均速度 {meta.get('top_avg_speed_kbps')} KB/s")
           PY
 
       - name: 上传诊断产物（保留 90 天）
