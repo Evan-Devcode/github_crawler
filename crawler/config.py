@@ -45,7 +45,7 @@ class Config:
     node_raw_failure_threshold: int = 3  # raw 连续网络失败达到阈值后本轮熔断
     node_merge_previous: bool = True     # 与旧 nodes.json 合并节点池
     node_retention_days: int = 7         # 节点池保留未再发现节点的天数
-    node_pool_max: int = 2500
+    node_pool_max: int = 5000
     node_output_dir: str = "nodes"
     node_output_name: str = "nodes"
 

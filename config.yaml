@@ -41,7 +41,7 @@ node_raw_first: true
 node_raw_failure_threshold: 3
 node_merge_previous: true
 node_retention_days: 7
-node_pool_max: 2500
+node_pool_max: 5000
 node_output_dir: "nodes"
 node_output_name: "nodes"
 
