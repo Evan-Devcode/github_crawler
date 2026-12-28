@@ -1,6 +1,6 @@
 {
-  "run_id": "20261228T030906Z-5057fb",
-  "generated_at": "2026-12-28T03:15:05Z",
+  "run_id": "20261228T033224Z-84a7e1",
+  "generated_at": "2026-12-28T03:39:16Z",
   "complete": true,
   "kernel_version": "1.14.11",
   "test_url": "https://speed.cloudflare.com/__down?bytes=1048576",
@@ -8,13 +8,13 @@
   "supported_count": 2500,
   "tested_count": 2500,
   "excluded_count": 0,
-  "usable_count": 1574,
+  "usable_count": 1475,
   "published_count": 50,
   "top_by_protocol": {
-    "vless": 10,
-    "ss": 4,
-    "vmess": 36
+    "vless": 5,
+    "vmess": 41,
+    "ss": 4
   },
-  "top_avg_speed_kbps": 27812.7,
-  "elapsed_seconds": 358.8
+  "top_avg_speed_kbps": 9290.8,
+  "elapsed_seconds": 411.9
 }
