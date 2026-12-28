@@ -14,13 +14,17 @@ on:
         description: "逗号分隔的订阅地址（可选）"
         required: false
         default: ""
-      speedtest_top_n:
-        description: "测速节点数量（留空则使用 config.yaml 的 speedtest_top_n）"
+      publish:
+        description: "是否提交发布结果（false 只测速不提交，用于验证）"
         required: false
-        default: ""
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
 
 permissions:
-  contents: write   # 允许将结果提交回仓库
+  contents: write   # 允许发布作业提交结果回仓库
   actions: read
 
 concurrency:
@@ -28,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fetch-nodes:
+  generate:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -45,10 +49,21 @@ jobs:
       - name: 安装依赖
         run: pip install -r requirements.txt
 
+      - name: 读取内核版本
+        id: kernel_version
+        run: |
+          ver=$(python -c "from crawler.config import Config; print(Config.load('config.yaml').speedtest_kernel_version)")
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 sing-box 内核
+        uses: actions/cache@v4
+        with:
+          path: bin/sing-box
+          key: sing-box-${{ steps.kernel_version.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-v1
+
       - name: 拉取并解析节点
         env:
-          # 使用内置 GITHUB_TOKEN（Actions 限速 1000 次/小时）；
-          # 如需更高配额，可在仓库 Secrets 配置 GH_TOKEN 并改为 secrets.GH_TOKEN
+          # 使用内置 GITHUB_TOKEN（Actions 限速 1000 次/小时）
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_REPOS: ${{ inputs.repos }}
           INPUT_SUB_URLS: ${{ inputs.sub_urls }}
@@ -70,34 +85,121 @@ jobs:
           fi
           python fetch_nodes.py "${args[@]}"
 
-      - name: 可用性测速
+      - name: 全量可用性测速
+        timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SPEEDTEST_TOP_N: ${{ inputs.speedtest_top_n }}
-        run: |
-          if [ -n "$SPEEDTEST_TOP_N" ]; then
-            python speedtest.py --top "$SPEEDTEST_TOP_N"
-          else
-            python speedtest.py
-          fi
+        run: python speedtest.py
 
-      - name: 提交结果到仓库
+      - name: 校验发布结果
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add nodes/
-          if git diff --cached --quiet; then
-            echo "节点无变化，跳过提交"
-          else
-            git commit -m "chore: 每日更新代理节点 $(date -u +%F)"
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}"
-            git push
-          fi
+          python - <<'PY'
+          import json, sys
+          top = json.load(open("nodes/nodes_top50.json"))
+          meta = json.load(open("nodes/nodes_meta.json"))
+          assert len(top) == 50, f"Top50 数量错误: {len(top)}"
+          assert len({n["node_id"] for n in top}) == 50, "存在重复节点"
+          assert all(n.get("usable") for n in top), "包含不可用节点"
+          assert meta.get("complete") is True, "meta.complete 不为 True"
+          assert meta.get("published_count") == 50, "published_count 异常"
+          print(f"校验通过: Top50 共 50 个，平均速度 {meta.get('top_avg_speed_kbps')} KB/s")
+          PY
 
-      - name: 上传产物（保留 90 天）
+      - name: 上传诊断产物（保留 90 天）
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nodes-${{ github.run_id }}
+          name: nodes-run-${{ github.run_id }}
           path: nodes/
           retention-days: 90
           if-no-files-found: warn
+
+      - name: 上传待发布文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: publish-files
+          path: |
+            nodes/nodes_top50.json
+            nodes/nodes_top50.txt
+            nodes/nodes_top50_sub.txt
+            nodes/nodes_usable.json
+            nodes/nodes_usable.txt
+            nodes/nodes_usable_sub.txt
+            nodes/nodes_meta.json
+          retention-days: 3
+          if-no-files-found: error
+
+  publish:
+    needs: generate
+    if: success() && inputs.publish != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: 检出最新主分支
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 下载待发布文件
+        uses: actions/download-artifact@v4
+        with:
+          name: publish-files
+          path: incoming
+
+      - name: 提交发布结果（冲突重试）
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          SRC_DIR=$(dirname "$(find incoming -name 'nodes_meta.json' | head -n 1)")
+          export NEW_META="$SRC_DIR/nodes_meta.json"
+          if ! python - <<'PY'
+          import json, os, sys
+          new_meta = json.load(open(os.environ["NEW_META"]))
+          if os.path.exists("nodes/nodes_meta.json"):
+              old_meta = json.load(open("nodes/nodes_meta.json"))
+              if str(old_meta.get("generated_at", "")) > str(new_meta.get("generated_at", "")):
+                  print("仓库中已有更新的结果，跳过本次发布")
+                  sys.exit(1)
+          print("本次生成时间:", new_meta.get("generated_at"))
+          PY
+          then
+            exit 0
+          fi
+          cp -f "$SRC_DIR"/nodes_top50.json "$SRC_DIR"/nodes_top50.txt "$SRC_DIR"/nodes_top50_sub.txt \
+                "$SRC_DIR"/nodes_usable.json "$SRC_DIR"/nodes_usable.txt "$SRC_DIR"/nodes_usable_sub.txt \
+                "$SRC_DIR"/nodes_meta.json nodes/
+          git add nodes/nodes_top50.json nodes/nodes_top50.txt nodes/nodes_top50_sub.txt \
+                  nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
+                  nodes/nodes_meta.json
+          if git diff --cached --quiet; then
+            echo "发布内容无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 每日更新 Top50 可用节点 $(date -u +%F)"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "推送成功"
+              exit 0
+            fi
+            echo "推送冲突，第 $attempt 次重试..."
+            git fetch origin main
+            git reset --hard FETCH_HEAD
+            cp -f "$SRC_DIR"/nodes_top50.json "$SRC_DIR"/nodes_top50.txt "$SRC_DIR"/nodes_top50_sub.txt \
+                  "$SRC_DIR"/nodes_usable.json "$SRC_DIR"/nodes_usable.txt "$SRC_DIR"/nodes_usable_sub.txt \
+                  "$SRC_DIR"/nodes_meta.json nodes/
+            git add nodes/nodes_top50.json nodes/nodes_top50.txt nodes/nodes_top50_sub.txt \
+                    nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
+                    nodes/nodes_meta.json
+            if git diff --cached --quiet; then
+              echo "重试后无变化，跳过提交"
+              exit 0
+            fi
+            git commit -m "chore: 每日更新 Top50 可用节点 $(date -u +%F)"
+            sleep 5
+          done
+          echo "推送重试 3 次仍失败" >&2
+          exit 1

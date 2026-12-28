@@ -1,53 +1,62 @@
 #!/usr/bin/env python3
-"""节点真实可用性 + 下载测速命令行入口（基于 sing-box 内核）。
+"""节点全量可用性 + 下载测速命令行入口（基于 sing-box 内核）。
 
-读取 nodes.json，挑选 Top N 节点，为每个节点启动临时 sing-box 进程，
-通过代理请求测速 URL，输出：
-    nodes_speed.json       全部被测节点结果（usable / speed_kbps / error 等）
-    nodes_usable.json      可用节点（按速度降序）
-    nodes_usable.txt       可用节点链接
-    nodes_usable_sub.txt   可用节点 Base64 订阅
-
-示例：
-    python speedtest.py --top 100 --concurrency 8
-    python speedtest.py --top 20 --timeout 5 --ca-bundle /etc/ssl/certs/ca-certificates.crt
+读取 nodes/nodes.json，对全部受支持节点测速，按速度取 Top 50 并校验后原子发布：
+    nodes_top50.json/.txt/_sub.txt   固定 Top50 发布集合（速度降序）
+    nodes_usable.*                   兼容旧订阅地址，内容同 Top50
+    nodes_meta.json                  本次运行元数据（完整状态、内核版本等）
+    nodes_speed.json                 全部节点结果（作为 artifact 上传，不每日提交）
 """
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
+import time
+from datetime import datetime, timezone
 
 from crawler.config import Config
 from crawler.logger import setup_logger
+from crawler.nodes import node_id as compute_node_id
 from crawler.speedtest import (
+    SpeedtestBudgetError,
+    SpeedtestInfrastructureError,
+    SpeedtestValidationError,
     ensure_kernel,
+    new_run_id,
+    precheck_url,
+    publish_results,
+    rank_usable,
     run_speedtest,
-    save_results,
     summarize_results,
 )
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="节点真实可用性与下载测速（sing-box 内核）",
+        description="节点全量可用性与下载测速（sing-box 内核），发布 Top50 可用节点",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--config", default="config.yaml", help="YAML 配置文件路径")
-    parser.add_argument("--input", help="节点 JSON 文件路径，默认 nodes/<node_output_name>.json")
-    parser.add_argument("--top", type=int, help="最多测速节点数")
-    parser.add_argument("--concurrency", type=int, help="并发测速数")
-    parser.add_argument("--timeout", type=int, help="单节点超时（秒）")
-    parser.add_argument("--max-bytes", type=int, help="单节点最大下载字节数")
-    parser.add_argument("--test-url", help="测速 URL")
+    parser.add_argument("--input", help="节点 JSON 路径，默认 nodes/<node_output_name>.json")
     parser.add_argument("--kernel", help="sing-box 内核路径")
-    parser.add_argument("--no-kernel-download", action="store_true",
-                        help="内核不存在时不自动下载")
-    parser.add_argument("--no-random-sample", action="store_true",
-                        help="超出 top 时按列表顺序截取而非随机采样")
+    parser.add_argument("--no-kernel-download", action="store_true", help="内核不存在时不自动下载")
+    parser.add_argument("--skip-url-check", action="store_true", help="跳过测速目标直连预检（调试用）")
+    parser.add_argument("--no-confirm", action="store_true", help="跳过 Top 候选复测")
+    parser.add_argument("--limit", type=int, help="只取输入前 N 个节点（调试用）")
+    parser.add_argument("--top", type=int, help="输出 Top N（默认 config speedtest_output_top_n）")
+    parser.add_argument("--min-usable", type=int, help="最低可用数要求")
+    parser.add_argument("--batch-size", type=int, help="每批节点数")
+    parser.add_argument("--batch-processes", type=int, help="同时运行的批次进程数")
+    parser.add_argument("--concurrency", type=int, help="全局并发数")
+    parser.add_argument("--timeout", type=int, help="单节点超时（秒）")
+    parser.add_argument("--test-url", help="测速 URL（调试用）")
+    parser.add_argument("--budget", type=int, help="全量测速时间预算（秒）")
+    parser.add_argument("--confirm-candidates", type=int, help="复测候选数（0 表示不复测）")
     parser.add_argument("--output-dir", help="输出目录")
     parser.add_argument("--output-name", help="输出文件名前缀")
-    parser.add_argument("--token", help="GitHub Token（下载内核用，建议环境变量 GITHUB_TOKEN）")
+    parser.add_argument("--token", help="GitHub Token（可选）")
     parser.add_argument("--ca-bundle", help="自定义 CA 证书包路径")
     parser.add_argument("--log-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser.parse_args()
@@ -56,21 +65,27 @@ def parse_args():
 def main() -> int:
     args = parse_args()
     overrides = {
-        "speedtest_top_n": args.top,
+        "speedtest_kernel_path": args.kernel,
+        "speedtest_output_top_n": args.top,
+        "speedtest_min_usable": args.min_usable,
+        "speedtest_batch_size": args.batch_size,
+        "speedtest_batch_processes": args.batch_processes,
         "speedtest_concurrency": args.concurrency,
         "speedtest_timeout": args.timeout,
-        "speedtest_max_bytes": args.max_bytes,
         "speedtest_test_url": args.test_url,
-        "speedtest_kernel_path": args.kernel,
+        "speedtest_budget_seconds": args.budget,
+        "speedtest_confirm_candidates": args.confirm_candidates,
         "node_output_dir": args.output_dir,
         "node_output_name": args.output_name,
         "token": args.token,
         "ca_bundle": args.ca_bundle,
         "log_level": args.log_level,
     }
-    if args.no_random_sample:
-        overrides["speedtest_random_sample"] = False
-    cfg = Config.load(args.config, overrides)
+    try:
+        cfg = Config.load(args.config, overrides)
+    except ValueError as e:
+        print(f"配置错误: {e}", file=sys.stderr)
+        return 2
     logger = setup_logger(log_file=cfg.log_file, level=cfg.log_level)
 
     input_path = args.input or os.path.join(
@@ -88,11 +103,19 @@ def main() -> int:
     if not isinstance(nodes, list) or not nodes:
         logger.error("节点文件为空或格式错误: %s", input_path)
         return 2
+    if args.limit and args.limit > 0:
+        nodes = nodes[: args.limit]
+        logger.info("调试模式：仅取前 %d 个节点", len(nodes))
+
+    # 统一补齐 node_id
+    for n in nodes:
+        if not n.get("node_id"):
+            n["node_id"] = compute_node_id(n)
 
     try:
         kernel = ensure_kernel(
             kernel_path=cfg.speedtest_kernel_path,
-            token=cfg.token,
+            version=cfg.speedtest_kernel_version,
             ca_bundle=cfg.ca_bundle,
             download=not args.no_kernel_download,
             logger=logger,
@@ -101,34 +124,101 @@ def main() -> int:
         logger.error("准备 sing-box 内核失败: %s", e)
         return 1
 
-    # 测速目标 URL 的 TLS 校验：有自定义 CA 包则用之，否则用系统默认证书
-    verify = cfg.ca_bundle if cfg.ca_bundle else True
+    verify = cfg.ca_bundle if cfg.ca_bundle else cfg.speedtest_tls_verify
+    start_ts = time.monotonic()
+    deadline = start_ts + cfg.speedtest_budget_seconds
+    run_id = new_run_id()
 
-    results = run_speedtest(
-        nodes,
-        kernel=kernel,
-        test_url=cfg.speedtest_test_url,
-        timeout=cfg.speedtest_timeout,
-        max_bytes=cfg.speedtest_max_bytes,
-        concurrency=cfg.speedtest_concurrency,
-        top=cfg.speedtest_top_n,
-        random_sample=cfg.speedtest_random_sample,
-        verify=verify,
-        logger=logger,
-    )
+    try:
+        if not args.skip_url_check:
+            precheck_url(cfg.speedtest_test_url, verify=verify)
 
-    output_dir = args.output_dir or cfg.node_output_dir
-    output_name = args.output_name or cfg.node_output_name
-    saved = save_results(results, output_dir, output_name)
-    summary = summarize_results(results)
+        # 1. 全量测速
+        full_results = run_speedtest(
+            nodes, kernel=kernel, test_url=cfg.speedtest_test_url,
+            cfg=cfg, verify=verify, stage="full", logger=logger, deadline=deadline,
+        )
+        full_usable = rank_usable(full_results)
+        if len(full_usable) < cfg.speedtest_min_usable:
+            raise SpeedtestValidationError(
+                f"第一轮可用节点不足: {len(full_usable)} < {cfg.speedtest_min_usable}"
+            )
 
-    logger.info("汇总：被测 %d 个，可用 %d 个，平均速度 %.1f KB/s，可用协议分布: %s",
-                summary["total"], summary["usable"], summary["avg_speed_kbps"],
-                summary["by_protocol"])
-    logger.info("结果: %s", saved["speed"])
-    logger.info("可用JSON: %s", saved["usable_json"])
-    logger.info("可用TXT : %s", saved["usable_txt"])
-    logger.info("可用SUB : %s", saved["usable_sub"])
+        all_results = list(full_results)
+        top_nodes = full_usable
+
+        # 2. 候选复测（降低瞬时带宽竞争对 Top 排名的影响）
+        if cfg.speedtest_confirm_candidates > 0 and not args.no_confirm:
+            candidates = full_usable[: cfg.speedtest_confirm_candidates]
+            cand_ids = {r["node_id"] for r in candidates}
+            node_by_id = {n["node_id"]: n for n in nodes}
+            cand_nodes = [node_by_id[i] for i in cand_ids if i in node_by_id]
+            logger.info("候选复测：从第一轮前 %d 个可用节点中复测 %d 个",
+                        len(candidates), len(cand_nodes))
+            confirm_cfg = dataclasses.replace(
+                cfg,
+                speedtest_batch_size=min(cfg.speedtest_batch_size, cfg.speedtest_confirm_concurrency),
+                speedtest_batch_processes=1,
+                speedtest_concurrency=cfg.speedtest_confirm_concurrency,
+            )
+            confirm_results = run_speedtest(
+                cand_nodes, kernel=kernel, test_url=cfg.speedtest_test_url,
+                cfg=confirm_cfg, verify=verify, stage="confirm",
+                logger=logger, deadline=deadline,
+            )
+            all_results.extend(confirm_results)
+            confirm_usable = rank_usable(confirm_results)
+            if len(confirm_usable) < cfg.speedtest_output_top_n:
+                raise SpeedtestValidationError(
+                    f"复测后可用节点不足 Top{cfg.speedtest_output_top_n}: {len(confirm_usable)}"
+                )
+            top_nodes = confirm_usable[: cfg.speedtest_output_top_n]
+        else:
+            top_nodes = full_usable[: cfg.speedtest_output_top_n]
+
+        # 3. 元数据、校验与原子发布
+        elapsed = time.monotonic() - start_ts
+        summary = summarize_results(all_results, top_nodes)
+        meta = {
+            "run_id": run_id,
+            "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "complete": True,
+            "kernel_version": cfg.speedtest_kernel_version,
+            "test_url": cfg.speedtest_test_url,
+            "pool_count": len(nodes),
+            "supported_count": summary["tested"],
+            "tested_count": summary["tested"],
+            "excluded_count": summary["excluded"],
+            "usable_count": summary["usable"],
+            "published_count": len(top_nodes),
+            "top_by_protocol": summary["top_by_protocol"],
+            "top_avg_speed_kbps": summary["top_avg_speed_kbps"],
+            "elapsed_seconds": round(elapsed, 1),
+        }
+        output_dir = args.output_dir or cfg.node_output_dir
+        output_name = args.output_name or cfg.node_output_name
+        saved = publish_results(all_results, top_nodes, meta, cfg, output_dir, output_name)
+    except SpeedtestBudgetError as e:
+        logger.error("测速超出预算，本次结果不发布: %s", e)
+        return 3
+    except SpeedtestInfrastructureError as e:
+        logger.error("基础设施错误，本次结果不发布: %s", e)
+        return 4
+    except SpeedtestValidationError as e:
+        logger.error("结果校验失败，本次结果不发布: %s", e)
+        return 5
+    except Exception as e:
+        logger.exception("测速异常，本次结果不发布: %s", e)
+        return 1
+
+    logger.info("发布成功：Top%d，平均速度 %.1f KB/s，协议分布 %s，耗时 %.1fs",
+                len(top_nodes), meta["top_avg_speed_kbps"],
+                meta["top_by_protocol"], meta["elapsed_seconds"])
+    logger.info("Top50 JSON: %s", saved["top_json"])
+    logger.info("Top50 TXT : %s", saved["top_txt"])
+    logger.info("Top50 SUB : %s", saved["top_sub"])
+    logger.info("全量结果  : %s", saved["speed"])
+    logger.info("元数据    : %s", saved["meta"])
     return 0
 
 

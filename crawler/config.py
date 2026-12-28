@@ -1,65 +1,25 @@
-"""配置加载：合并 YAML 配置、环境变量与命令行参数。"""
+"""配置加载：合并 YAML 配置、环境变量与命令行参数。
+
+Config 数据类字段即唯一默认值来源，YAML 只写需要覆盖的项。
+"""
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from typing import Optional
 
 import yaml
 
 
-# 默认配置
-DEFAULT_CONFIG = {
-    "token": "",                # GitHub Token，建议通过环境变量 GITHUB_TOKEN 提供
-    "timeout": 15,              # 单次请求超时（秒）
-    "ca_bundle": "",            # 自定义 CA 证书包路径（企业代理环境可指定）
-    "max_retries": 5,           # 失败最大重试次数
-    "backoff_base": 2.0,        # 指数退避基数（秒）
-    "min_interval": 2.0,        # 两次请求之间的最小间隔（秒），用于限速
-    "per_page": 100,            # 每页条数（Search API 最大 100）
-    "max_repos": 200,           # 最多抓取的仓库数量（Search API 上限 1000）
-    "sort": "stars",            # 排序字段：stars / forks / updated
-    "order": "desc",            # 排序方向：asc / desc
-    "query": "",                # 搜索关键词
-    "language": "",             # 按编程语言过滤，如 scala / python
-    "min_stars": 0,             # 最低 star 数过滤
-    "topics": [],               # 按 topic 过滤（列表）
-    "output_dir": "data",       # 输出目录
-    "output_name": "repos",     # 输出文件名（不含扩展名）
-    "log_level": "INFO",        # 日志级别
-    "log_file": "logs/crawler.log",
-    # ---- 代理节点拉取（fetch_nodes.py）相关 ----
-    "node_sources": [],         # GitHub 公开节点仓库列表，如 ["freefq/free"]
-    "node_sub_urls": [],        # 节点订阅地址列表
-    "node_max_files_per_repo": 8,   # 每个仓库最多拉取的文件数
-    "node_output_dir": "nodes",     # 节点输出目录
-    "node_output_name": "nodes",    # 节点输出文件名（不含扩展名）
-    # ---- 动态发现节点仓库 ----
-    "node_dynamic_enabled": True,   # 是否启用动态搜索发现仓库
-    "node_dynamic_queries": [],     # 动态搜索词列表，为空则使用内置默认搜索词
-    "node_dynamic_min_stars": 50,   # 动态发现仓库的最低 star 数
-    "node_dynamic_days": 30,        # 仅保留最近 N 天内有推送的仓库
-    "node_dynamic_max_repos": 8,    # 动态发现的最大仓库数
-    # ---- 测速（speedtest.py）----
-    "speedtest_top_n": 100,              # 每轮最多测速的节点数
-    "speedtest_concurrency": 8,          # 并发测速数（每个节点一个临时内核进程）
-    "speedtest_timeout": 8,              # 单节点超时（秒）
-    "speedtest_max_bytes": 1048576,      # 单节点最大下载字节数（达到即停止）
-    "speedtest_test_url": "https://speed.cloudflare.com/__down?bytes=1048576",
-    "speedtest_kernel_path": "bin/sing-box",  # sing-box 内核路径，不存在时自动下载
-    "speedtest_random_sample": True,     # 节点数超过 top_n 时按天随机轮测
-}
-
-
 @dataclass
 class Config:
-    """运行配置。"""
+    """运行配置（dataclass 默认值即唯一默认来源）。"""
 
     token: str = ""
     timeout: int = 15
     ca_bundle: str = ""
     max_retries: int = 5
     backoff_base: float = 2.0
-    min_interval: float = 2.0
+    min_interval: float = 2.0          # Search API 最小间隔（秒）
     per_page: int = 100
     max_repos: int = 200
     sort: str = "stars"
@@ -72,23 +32,48 @@ class Config:
     output_name: str = "repos"
     log_level: str = "INFO"
     log_file: str = "logs/crawler.log"
+
+    # ---- 代理节点拉取 ----
     node_sources: list = field(default_factory=list)
     node_sub_urls: list = field(default_factory=list)
-    node_max_files_per_repo: int = 8
+    node_max_files_per_repo: int = 20
+    node_max_file_bytes: int = 5 * 1024 * 1024
+    node_max_bytes_per_repo: int = 12 * 1024 * 1024
+    node_fetch_workers: int = 12
+    node_api_min_interval: float = 0.2   # GitHub REST（非 Search）最小间隔
+    node_raw_first: bool = True          # 文件优先走 raw.githubusercontent.com
+    node_raw_failure_threshold: int = 3  # raw 连续网络失败达到阈值后本轮熔断
+    node_merge_previous: bool = True     # 与旧 nodes.json 合并节点池
+    node_retention_days: int = 7         # 节点池保留未再发现节点的天数
+    node_pool_max: int = 2500
     node_output_dir: str = "nodes"
     node_output_name: str = "nodes"
+
+    # ---- 动态发现节点仓库 ----
     node_dynamic_enabled: bool = True
     node_dynamic_queries: list = field(default_factory=list)
     node_dynamic_min_stars: int = 50
     node_dynamic_days: int = 30
     node_dynamic_max_repos: int = 8
-    speedtest_top_n: int = 100
-    speedtest_concurrency: int = 8
+
+    # ---- 测速（全量）----
+    speedtest_mode: str = "full"
+    speedtest_output_top_n: int = 50
+    speedtest_min_usable: int = 50
+    speedtest_batch_size: int = 32
+    speedtest_batch_processes: int = 2
+    speedtest_concurrency: int = 32
+    speedtest_connect_timeout: int = 3
     speedtest_timeout: int = 8
+    speedtest_probe_bytes: int = 32768
     speedtest_max_bytes: int = 1048576
     speedtest_test_url: str = "https://speed.cloudflare.com/__down?bytes=1048576"
     speedtest_kernel_path: str = "bin/sing-box"
-    speedtest_random_sample: bool = True
+    speedtest_kernel_version: str = "1.14.11"
+    speedtest_budget_seconds: int = 780
+    speedtest_confirm_candidates: int = 100
+    speedtest_confirm_concurrency: int = 8
+    speedtest_tls_verify: bool = True
 
     @classmethod
     def load(cls, config_path: Optional[str] = None, overrides: Optional[dict] = None) -> "Config":
@@ -96,40 +81,105 @@ class Config:
 
         :param config_path: YAML 配置文件路径
         :param overrides: 命令行参数覆盖字典（值为 None 的项会被忽略）
+        :raises ValueError: YAML 中存在未知配置项或非法值
         """
-        data = dict(DEFAULT_CONFIG)
+        known = {f.name for f in fields(cls)}
+        data = {}
+        for f in fields(cls):
+            if f.default_factory is not MISSING:
+                data[f.name] = f.default_factory()
+            else:
+                data[f.name] = f.default
 
         # 1. 读取 YAML 配置文件
         if config_path and os.path.isfile(config_path):
             with open(config_path, "r", encoding="utf-8") as f:
                 yaml_data = yaml.safe_load(f) or {}
+            if not isinstance(yaml_data, dict):
+                raise ValueError("配置文件顶层必须是字典")
+            unknown = sorted(set(yaml_data) - known)
+            if unknown:
+                raise ValueError(f"配置文件中存在未知配置项: {', '.join(unknown)}")
             data.update({k: v for k, v in yaml_data.items() if v is not None})
 
-        # 2. 环境变量覆盖（常用项）
+        # 2. 环境变量覆盖
         env_token = os.environ.get("GITHUB_TOKEN")
         if env_token:
             data["token"] = env_token
 
         # 3. 命令行参数覆盖
         if overrides:
-            data.update({k: v for k, v in overrides.items() if v is not None})
+            data.update({k: v for k, v in overrides.items() if v is not None and k in known})
 
-        # 类型容错与校验
-        data["min_stars"] = int(data.get("min_stars") or 0)
-        data["max_repos"] = min(int(data.get("max_repos") or 200), 1000)
-        data["per_page"] = max(1, min(int(data.get("per_page") or 100), 100))
-        data["topics"] = list(data.get("topics") or [])
-        data["node_sources"] = list(data.get("node_sources") or [])
-        data["node_sub_urls"] = list(data.get("node_sub_urls") or [])
-        data["node_max_files_per_repo"] = max(1, int(data.get("node_max_files_per_repo") or 8))
-        data["node_dynamic_queries"] = list(data.get("node_dynamic_queries") or [])
-        data["node_dynamic_min_stars"] = max(0, int(data.get("node_dynamic_min_stars") or 0))
-        data["node_dynamic_days"] = max(1, int(data.get("node_dynamic_days") or 30))
-        data["node_dynamic_max_repos"] = max(1, int(data.get("node_dynamic_max_repos") or 8))
-        data["speedtest_top_n"] = max(1, int(data.get("speedtest_top_n") or 100))
-        data["speedtest_concurrency"] = max(1, int(data.get("speedtest_concurrency") or 8))
-        data["speedtest_timeout"] = max(1, int(data.get("speedtest_timeout") or 8))
-        data["speedtest_max_bytes"] = max(1, int(data.get("speedtest_max_bytes") or 1048576))
+        data = cls._validate(data)
+        return cls(**{k: v for k, v in data.items() if k in known})
 
-        fields = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in data.items() if k in fields})
+    @staticmethod
+    def _validate(d: dict) -> dict:
+        """类型转换与范围校验。"""
+        int_fields = [
+            "min_stars", "max_repos", "per_page", "timeout", "max_retries",
+            "node_max_files_per_repo", "node_max_file_bytes", "node_max_bytes_per_repo",
+            "node_fetch_workers", "node_raw_failure_threshold", "node_retention_days",
+            "node_pool_max", "node_dynamic_min_stars", "node_dynamic_days",
+            "node_dynamic_max_repos", "speedtest_output_top_n", "speedtest_min_usable",
+            "speedtest_batch_size", "speedtest_batch_processes", "speedtest_concurrency",
+            "speedtest_connect_timeout", "speedtest_timeout", "speedtest_probe_bytes",
+            "speedtest_max_bytes", "speedtest_budget_seconds",
+            "speedtest_confirm_candidates", "speedtest_confirm_concurrency",
+        ]
+        for k in int_fields:
+            try:
+                d[k] = int(d.get(k))
+            except (TypeError, ValueError):
+                raise ValueError(f"配置项 {k} 必须为整数: {d.get(k)!r}")
+
+        float_fields = ["backoff_base", "min_interval", "node_api_min_interval"]
+        for k in float_fields:
+            try:
+                d[k] = float(d.get(k))
+            except (TypeError, ValueError):
+                raise ValueError(f"配置项 {k} 必须为数字: {d.get(k)!r}")
+
+        bool_fields = [
+            "node_raw_first", "node_merge_previous", "node_dynamic_enabled",
+            "speedtest_tls_verify",
+        ]
+        for k in bool_fields:
+            v = d.get(k)
+            if isinstance(v, str):
+                d[k] = v.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                d[k] = bool(v)
+
+        for k in ("topics", "node_sources", "node_sub_urls", "node_dynamic_queries"):
+            d[k] = list(d.get(k) or [])
+
+        if d["speedtest_mode"] not in ("full",):
+            raise ValueError("speedtest_mode 当前仅支持 full")
+        d["max_repos"] = min(max(1, d["max_repos"]), 1000)
+        d["per_page"] = max(1, min(d["per_page"], 100))
+        d["node_max_files_per_repo"] = max(1, d["node_max_files_per_repo"])
+        d["node_max_file_bytes"] = max(1024, d["node_max_file_bytes"])
+        d["node_max_bytes_per_repo"] = max(1024, d["node_max_bytes_per_repo"])
+        d["node_fetch_workers"] = max(1, min(d["node_fetch_workers"], 32))
+        d["node_api_min_interval"] = max(0.0, d["node_api_min_interval"])
+        d["node_raw_failure_threshold"] = max(1, d["node_raw_failure_threshold"])
+        d["node_retention_days"] = max(1, d["node_retention_days"])
+        d["node_pool_max"] = max(50, d["node_pool_max"])
+        d["node_dynamic_min_stars"] = max(0, d["node_dynamic_min_stars"])
+        d["node_dynamic_days"] = max(1, d["node_dynamic_days"])
+        d["node_dynamic_max_repos"] = max(1, d["node_dynamic_max_repos"])
+        d["speedtest_output_top_n"] = max(1, d["speedtest_output_top_n"])
+        d["speedtest_min_usable"] = max(1, d["speedtest_min_usable"])
+        d["speedtest_batch_size"] = max(1, d["speedtest_batch_size"])
+        d["speedtest_batch_processes"] = max(1, d["speedtest_batch_processes"])
+        d["speedtest_concurrency"] = max(1, d["speedtest_concurrency"])
+        d["speedtest_connect_timeout"] = max(1, d["speedtest_connect_timeout"])
+        d["speedtest_timeout"] = max(1, d["speedtest_timeout"])
+        d["speedtest_probe_bytes"] = max(1, d["speedtest_probe_bytes"])
+        d["speedtest_max_bytes"] = max(d["speedtest_probe_bytes"], d["speedtest_max_bytes"])
+        d["speedtest_budget_seconds"] = max(30, d["speedtest_budget_seconds"])
+        d["speedtest_confirm_candidates"] = max(0, d["speedtest_confirm_candidates"])
+        d["speedtest_confirm_concurrency"] = max(1, d["speedtest_confirm_concurrency"])
+        return d

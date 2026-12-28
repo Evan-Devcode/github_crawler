@@ -11,3 +11,7 @@ data_test/
 
 # sing-box 内核二进制
 bin/
+
+# 全量测速明细作为 artifact 上传，不每日提交进仓库历史
+nodes/*_speed.json
+nodes/.staging-*/

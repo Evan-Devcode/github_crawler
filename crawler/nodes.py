@@ -5,10 +5,13 @@
 """
 
 import base64
+import hashlib
 import json
 import re
 import urllib.parse
 from typing import List, Optional
+
+import yaml
 
 # 匹配常见代理协议的分享链接（大小写不敏感）
 NODE_RE = re.compile(
@@ -64,14 +67,18 @@ def _clean_link(link: str) -> str:
 
 
 def parse_ss(link: str) -> Optional[dict]:
-    """解析 ss:// 链接（SIP002 或整段 base64 形式）。"""
+    """解析 ss:// 链接（SIP002 或整段 base64 形式），保留 plugin 参数。"""
     body = link[len("ss://"):]
     body, _, frag = body.partition("#")
     name = urllib.parse.unquote(frag)
-    body = body.split("?", 1)[0]  # 去掉 plugin 等参数
+    main, _, query = body.partition("?")
+    plugin = ""
+    if query:
+        q = urllib.parse.parse_qs(query)
+        plugin = (q.get("plugin") or [""])[0]
 
-    if "@" in body:
-        userinfo, hostport = body.rsplit("@", 1)
+    if "@" in main:
+        userinfo, hostport = main.rsplit("@", 1)
         if ":" in userinfo:
             # 明文 method:password（百分号编码）
             userinfo = urllib.parse.unquote(userinfo)
@@ -79,7 +86,7 @@ def parse_ss(link: str) -> Optional[dict]:
             decoded = b64_decode(userinfo)
             userinfo = decoded if ":" in decoded else urllib.parse.unquote(userinfo)
     else:
-        decoded = b64_decode(body)
+        decoded = b64_decode(main)
         if "@" not in decoded:
             return None
         userinfo, hostport = decoded.rsplit("@", 1)
@@ -95,6 +102,8 @@ def parse_ss(link: str) -> Optional[dict]:
         "port": port,
         "method": method,
         "password": password,
+        "plugin": urllib.parse.unquote(plugin),
+        "variant": f"plugin={urllib.parse.unquote(plugin)}" if plugin else "",
         "raw": link,
     }
 
@@ -146,14 +155,42 @@ def parse_vmess(link: str) -> Optional[dict]:
         return None
     if not server or not port:
         return None
+    variant = "|".join([
+        str(obj.get("net") or ""), str(obj.get("type") or ""),
+        str(obj.get("host") or ""), str(obj.get("path") or ""),
+        str(obj.get("tls") or ""), str(obj.get("sni") or ""),
+        str(obj.get("alpn") or ""), str(obj.get("fp") or ""),
+    ])
     return {
         "protocol": "vmess",
         "name": str(obj.get("ps") or f"{server}:{port}"),
         "server": server,
         "port": port,
         "uuid": str(obj.get("id") or ""),
+        "variant": variant,
         "raw": link,
     }
+
+
+_VARIANT_KEYS = (
+    "type", "path", "host", "sni", "security", "flow", "fp", "pbk", "sid",
+    "alpn", "obfs", "obfs-password", "serviceName", "insecure", "protocol",
+    "peer", "congestion_control",
+)
+
+
+def _uri_variant(link: str) -> str:
+    """提取影响连接参数的规范化字符串，用于去重键。"""
+    try:
+        parsed = urllib.parse.urlsplit(link)
+        q = urllib.parse.parse_qs(parsed.query)
+    except ValueError:
+        return ""
+    parts = []
+    for key in _VARIANT_KEYS:
+        if key in q:
+            parts.append(f"{key}={','.join(sorted(q[key]))}")
+    return "|".join(parts)
 
 
 def parse_uri(link: str, protocol: str) -> Optional[dict]:
@@ -176,6 +213,7 @@ def parse_uri(link: str, protocol: str) -> Optional[dict]:
         "name": name or f"{host}:{port}",
         "server": host,
         "port": port,
+        "variant": _uri_variant(link),
         "raw": link,
     }
     if protocol == "vless":
@@ -212,7 +250,7 @@ def parse_node(link: str) -> Optional[dict]:
 
 
 def dedup_key(node: dict) -> tuple:
-    """生成节点唯一标识：协议 + 服务器 + 端口 + 凭据。"""
+    """生成节点唯一标识：协议 + 服务器 + 端口 + 凭据 + 连接参数。"""
     credential = node.get("uuid") or node.get("password") or ""
     method = node.get("method") or ""
     return (
@@ -221,7 +259,14 @@ def dedup_key(node: dict) -> tuple:
         node["port"],
         method,
         credential,
+        node.get("variant") or "",
     )
+
+
+def node_id(node: dict) -> str:
+    """稳定的节点 ID（由去重键哈希得到）。"""
+    raw = "|".join(str(x) for x in dedup_key(node))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def extract_links(text: str) -> List[str]:
@@ -240,10 +285,163 @@ def extract_links(text: str) -> List[str]:
     return []
 
 
-def parse_content(text: str) -> List[dict]:
-    """解析文本中的所有节点，返回去重后的节点列表。"""
+def _b64(s: str) -> str:
+    return base64.b64encode(s.encode("utf-8")).decode("ascii")
+
+
+def _q_add(params: dict, key: str, value) -> None:
+    if value is not None and value != "" and value is not False:
+        if isinstance(value, bool):
+            value = "1" if value else "0"
+        params[key] = str(value)
+
+
+def _clash_proxy_to_link(p: dict) -> Optional[str]:
+    """将 Clash proxies 中单个条目转为标准分享链接，不支持的返回 None。"""
+    if not isinstance(p, dict):
+        return None
+    ptype = str(p.get("type") or "").lower()
+    server = str(p.get("server") or "").strip()
+    try:
+        port = int(p.get("port"))
+    except (TypeError, ValueError):
+        return None
+    if not server or not port:
+        return None
+    hostport = f"[{server}]:{port}" if ":" in server and not server.startswith("[") else f"{server}:{port}"
+    name = urllib.parse.quote(str(p.get("name") or f"{server}:{port}"))
+
+    if ptype == "ss":
+        cipher = p.get("cipher") or ""
+        password = p.get("password") or ""
+        if not cipher or not password:
+            return None
+        link = f"ss://{_b64(f'{cipher}:{password}')}@{hostport}"
+        plugin = p.get("plugin")
+        if plugin:
+            opts = p.get("plugin-opts") or {}
+            if isinstance(opts, dict):
+                opt_str = ";".join(f"{k}={v}" if v is not True else str(k) for k, v in opts.items())
+                plugin = f"{plugin};{opt_str}" if opt_str else str(plugin)
+            link += "?plugin=" + urllib.parse.quote(str(plugin))
+        return f"{link}#{name}"
+
+    if ptype == "vmess":
+        uuid = p.get("uuid") or ""
+        if not uuid:
+            return None
+        ws_opts = p.get("ws-opts") or {}
+        grpc_opts = p.get("grpc-opts") or {}
+        network = str(p.get("network") or "tcp")
+        path = ws_opts.get("path", "") if isinstance(ws_opts, dict) else ""
+        host = ""
+        if isinstance(ws_opts, dict):
+            headers = ws_opts.get("headers") or {}
+            if isinstance(headers, dict):
+                host = headers.get("Host") or headers.get("host") or ""
+        obj = {
+            "v": "2", "ps": str(p.get("name") or ""), "add": server, "port": str(port),
+            "id": uuid, "aid": str(p.get("alterId") or p.get("alterid") or 0),
+            "scy": str(p.get("cipher") or "auto"), "net": network,
+            "type": "none", "host": host, "path": path,
+            "tls": "tls" if p.get("tls") else "", "sni": p.get("servername") or p.get("sni") or "",
+        }
+        if network == "grpc" and isinstance(grpc_opts, dict):
+            obj["path"] = str(grpc_opts.get("grpc-service-name") or "")
+        return "vmess://" + _b64(json.dumps(obj, ensure_ascii=False))
+
+    if ptype in ("vless", "trojan"):
+        if ptype == "vless":
+            credential = p.get("uuid") or ""
+        else:
+            credential = p.get("password") or ""
+        if not credential:
+            return None
+        params = {}
+        network = str(p.get("network") or "tcp")
+        _q_add(params, "type", network)
+        ws_opts = p.get("ws-opts") or {}
+        if isinstance(ws_opts, dict):
+            _q_add(params, "path", ws_opts.get("path"))
+            headers = ws_opts.get("headers") or {}
+            if isinstance(headers, dict):
+                _q_add(params, "host", headers.get("Host") or headers.get("host"))
+        grpc_opts = p.get("grpc-opts") or {}
+        if isinstance(grpc_opts, dict):
+            _q_add(params, "serviceName", grpc_opts.get("grpc-service-name"))
+        if p.get("tls"):
+            _q_add(params, "security", "reality" if p.get("reality-opts") else "tls")
+            _q_add(params, "sni", p.get("servername") or p.get("sni"))
+            _q_add(params, "fp", p.get("client-fingerprint"))
+            reality = p.get("reality-opts") or {}
+            if isinstance(reality, dict):
+                _q_add(params, "pbk", reality.get("public-key"))
+                _q_add(params, "sid", reality.get("short-id"))
+            _q_add(params, "alpn", ",".join(p.get("alpn") or []) if isinstance(p.get("alpn"), list) else p.get("alpn"))
+        _q_add(params, "flow", p.get("flow"))
+        query = urllib.parse.urlencode(params)
+        scheme = "vless" if ptype == "vless" else "trojan"
+        return f"{scheme}://{urllib.parse.quote(str(credential))}@{hostport}" + (f"?{query}" if query else "") + f"#{name}"
+
+    if ptype == "hysteria2":
+        password = p.get("password") or ""
+        params = {}
+        _q_add(params, "sni", p.get("sni") or p.get("servername"))
+        _q_add(params, "obfs", p.get("obfs"))
+        _q_add(params, "obfs-password", p.get("obfs-password"))
+        _q_add(params, "insecure", p.get("skip-cert-verify"))
+        alpn = p.get("alpn")
+        _q_add(params, "alpn", ",".join(alpn) if isinstance(alpn, list) else alpn)
+        query = urllib.parse.urlencode(params)
+        return f"hy2://{urllib.parse.quote(str(password))}@{hostport}" + (f"?{query}" if query else "") + f"#{name}"
+
+    if ptype == "tuic":
+        uuid = p.get("uuid") or ""
+        password = p.get("password") or ""
+        params = {}
+        _q_add(params, "sni", p.get("sni") or p.get("servername"))
+        alpn = p.get("alpn")
+        _q_add(params, "alpn", ",".join(alpn) if isinstance(alpn, list) else alpn)
+        _q_add(params, "congestion_control", p.get("congestion-controller") or p.get("congestion_control"))
+        _q_add(params, "insecure", p.get("skip-cert-verify"))
+        query = urllib.parse.urlencode(params)
+        return (f"tuic://{urllib.parse.quote(str(uuid))}:{urllib.parse.quote(str(password))}@{hostport}"
+                + (f"?{query}" if query else "") + f"#{name}")
+
+    if ptype == "hysteria":
+        params = {}
+        _q_add(params, "auth", p.get("auth-str") or p.get("auth_str"))
+        _q_add(params, "peer", p.get("peer") or p.get("sni"))
+        _q_add(params, "upmbps", p.get("up"))
+        _q_add(params, "downmbps", p.get("down"))
+        _q_add(params, "insecure", p.get("skip-cert-verify", "1"))
+        alpn = p.get("alpn")
+        _q_add(params, "alpn", ",".join(alpn) if isinstance(alpn, list) else alpn)
+        query = urllib.parse.urlencode(params)
+        return f"hysteria://{hostport}" + (f"?{query}" if query else "") + f"#{name}"
+
+    return None
+
+
+def parse_clash_content(text: str) -> List[dict]:
+    """解析 Clash YAML 的 proxies 列表，转换为标准节点链接后解析。"""
+    if "proxies:" not in text:
+        return []
+    try:
+        data = yaml.safe_load(text)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    proxies = data.get("proxies")
+    if not isinstance(proxies, list):
+        return []
+
     nodes, seen = [], set()
-    for link in extract_links(text):
+    for proxy in proxies:
+        link = _clash_proxy_to_link(proxy)
+        if not link:
+            continue
         node = parse_node(link)
         if not node:
             continue
@@ -252,6 +450,32 @@ def parse_content(text: str) -> List[dict]:
             continue
         seen.add(key)
         nodes.append(node)
+    return nodes
+
+
+def parse_content(text: str) -> List[dict]:
+    """解析文本中的所有节点，返回去重后的节点列表（支持链接与 Clash YAML）。"""
+    nodes, seen = [], set()
+
+    def _add(items):
+        for node in items:
+            key = dedup_key(node)
+            if key in seen:
+                continue
+            seen.add(key)
+            node["node_id"] = node_id(node)
+            nodes.append(node)
+
+    links = extract_links(text)
+    if links:
+        parsed = []
+        for link in links:
+            node = parse_node(link)
+            if node:
+                parsed.append(node)
+        _add(parsed)
+    else:
+        _add(parse_clash_content(text))
     return nodes
 
 

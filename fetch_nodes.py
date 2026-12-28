@@ -83,6 +83,7 @@ def main() -> int:
         "ca_bundle": args.ca_bundle,
         "node_output_dir": args.output_dir,
         "node_output_name": args.output_name,
+        "node_max_files_per_repo": args.max_files_per_repo,
         "node_dynamic_enabled": args.dynamic,
         "node_dynamic_queries": args.dynamic_queries,
         "node_dynamic_min_stars": args.dynamic_min_stars,
@@ -90,11 +91,14 @@ def main() -> int:
         "node_dynamic_max_repos": args.dynamic_max_repos,
         "log_level": args.log_level,
     }
-    cfg = Config.load(args.config, overrides)
+    try:
+        cfg = Config.load(args.config, overrides)
+    except ValueError as e:
+        print(f"配置错误: {e}", file=sys.stderr)
+        return 2
 
     static_repos = args.repos if args.repos is not None else cfg.node_sources
     sub_urls = args.sub_urls if args.sub_urls is not None else cfg.node_sub_urls
-    max_files = args.max_files_per_repo or cfg.node_max_files_per_repo
     node_output_dir = args.output_dir or cfg.node_output_dir
     node_output_name = args.output_name or cfg.node_output_name
 
@@ -122,6 +126,7 @@ def main() -> int:
         max_retries=cfg.max_retries,
         backoff_base=cfg.backoff_base,
         min_interval=cfg.min_interval,
+        request_interval=cfg.node_api_min_interval,
         ca_bundle=cfg.ca_bundle,
         log_file=cfg.log_file,
         log_level=cfg.log_level,
@@ -147,9 +152,23 @@ def main() -> int:
         logger.info("仓库来源：固定 %d 个，动态新增 %d 个，合计 %d 个",
                     len(static_repos), len(repos) - len(static_repos), len(repos))
 
+    # 读取旧节点池用于合并（保留期内的旧节点和上一版 Top50 仍参加后续全量测速）
+    existing_nodes = []
+    if cfg.node_merge_previous:
+        prev_path = os.path.join(node_output_dir, f"{node_output_name}.json")
+        if os.path.isfile(prev_path):
+            try:
+                with open(prev_path, "r", encoding="utf-8") as f:
+                    prev = json.load(f)
+                if isinstance(prev, list):
+                    existing_nodes = prev
+                    logger.info("读取旧节点池: %d 个节点", len(existing_nodes))
+            except (ValueError, OSError) as e:
+                logger.warning("读取旧节点池失败，忽略: %s", e)
+
     try:
-        nodes = collect_nodes(client, repos=repos, sub_urls=sub_urls,
-                              max_files_per_repo=max_files)
+        nodes = collect_nodes(client, cfg, repos=repos, sub_urls=sub_urls,
+                              existing_nodes=existing_nodes)
     except GitHubAPIError as e:
         logger.error("拉取失败: %s", e)
         return 1
