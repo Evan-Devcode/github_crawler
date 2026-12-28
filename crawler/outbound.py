@@ -50,10 +50,10 @@ def _build_transport(net: str, path: str = "", host: str = "",
     raise UnsupportedNode(f"unsupported transport: {net}")
 
 
-def _build_tls(server_name: str, insecure: bool = True, alpn: str = "",
+def _build_tls(server_name: str, insecure: bool = False, alpn: str = "",
                fingerprint: str = "", reality_pbk: str = "",
                reality_sid: str = "") -> dict:
-    """构造 TLS 配置。"""
+    """构造 TLS 配置（默认严格校验证书，不再为测速放宽 insecure）。"""
     tls = {"enabled": True, "server_name": server_name, "insecure": insecure}
     alpn_list = _csv(alpn)
     if alpn_list:
@@ -119,7 +119,6 @@ def _vmess_outbound(link: str) -> Tuple[Optional[dict], bool]:
         "alter_id": int(obj.get("aid") or 0),
     }
     host = str(obj.get("host") or "")
-    tls_insecure = False
     tls_flag = str(obj.get("tls") or "").lower()
     if tls_flag in ("tls", "true", "1"):
         outbound["tls"] = _build_tls(
@@ -127,7 +126,6 @@ def _vmess_outbound(link: str) -> Tuple[Optional[dict], bool]:
             fingerprint=str(obj.get("fp") or ""),
             alpn=str(obj.get("alpn") or ""),
         )
-        tls_insecure = True
     transport = _build_transport(
         str(obj.get("net") or ""),
         path=str(obj.get("path") or ""),
@@ -136,7 +134,7 @@ def _vmess_outbound(link: str) -> Tuple[Optional[dict], bool]:
     )
     if transport:
         outbound["transport"] = transport
-    return outbound, tls_insecure
+    return outbound, False
 
 
 def _vless_outbound(link: str) -> Tuple[Optional[dict], bool]:
@@ -160,7 +158,6 @@ def _vless_outbound(link: str) -> Tuple[Optional[dict], bool]:
 
     security = _q(q, "security", "none").lower()
     host = _q(q, "host")
-    tls_insecure = False
     if security in ("tls", "reality", "xtls"):
         outbound["tls"] = _build_tls(
             server_name=_q(q, "sni") or host or server,
@@ -169,7 +166,6 @@ def _vless_outbound(link: str) -> Tuple[Optional[dict], bool]:
             reality_pbk=_q(q, "pbk") if security == "reality" else "",
             reality_sid=_q(q, "sid"),
         )
-        tls_insecure = True
     transport = _build_transport(
         _q(q, "type", "tcp"),
         path=_q(q, "path"),
@@ -178,7 +174,7 @@ def _vless_outbound(link: str) -> Tuple[Optional[dict], bool]:
     )
     if transport:
         outbound["transport"] = transport
-    return outbound, tls_insecure
+    return outbound, False
 
 
 def _trojan_outbound(link: str) -> Tuple[Optional[dict], bool]:
@@ -209,7 +205,7 @@ def _trojan_outbound(link: str) -> Tuple[Optional[dict], bool]:
     )
     if transport:
         outbound["transport"] = transport
-    return outbound, True
+    return outbound, False
 
 
 def _hysteria2_outbound(link: str) -> Tuple[Optional[dict], bool]:
@@ -220,7 +216,6 @@ def _hysteria2_outbound(link: str) -> Tuple[Optional[dict], bool]:
         return None, False
     q = urllib.parse.parse_qs(parsed.query)
     obfs = _q(q, "obfs")
-    insecure = _q(q, "insecure", "1").lower() not in ("0", "false")
     outbound = {
         "type": "hysteria2",
         "tag": "proxy",
@@ -229,13 +224,13 @@ def _hysteria2_outbound(link: str) -> Tuple[Optional[dict], bool]:
         "password": password,
         "tls": _build_tls(
             server_name=_q(q, "sni") or server,
-            insecure=insecure,
+            insecure=False,
             alpn=_q(q, "alpn"),
         ),
     }
     if obfs and obfs.lower() != "none":
         outbound["obfs"] = {"type": obfs, "password": _q(q, "obfs-password")}
-    return outbound, insecure
+    return outbound, False
 
 
 def _hysteria_outbound(link: str) -> Tuple[Optional[dict], bool]:
@@ -250,7 +245,6 @@ def _hysteria_outbound(link: str) -> Tuple[Optional[dict], bool]:
         down = int(float(_q(q, "downmbps", "50")))
     except ValueError:
         up, down = 10, 50
-    insecure = _q(q, "insecure", "1").lower() not in ("0", "false")
     outbound = {
         "type": "hysteria",
         "tag": "proxy",
@@ -261,14 +255,14 @@ def _hysteria_outbound(link: str) -> Tuple[Optional[dict], bool]:
         "auth_str": auth,
         "tls": _build_tls(
             server_name=_q(q, "peer") or _q(q, "sni") or server,
-            insecure=insecure,
+            insecure=False,
             alpn=_q(q, "alpn"),
         ),
     }
     protocol = _q(q, "protocol")
     if protocol:
         outbound["protocol"] = protocol
-    return outbound, insecure
+    return outbound, False
 
 
 def _tuic_outbound(link: str) -> Tuple[Optional[dict], bool]:
@@ -293,7 +287,7 @@ def _tuic_outbound(link: str) -> Tuple[Optional[dict], bool]:
             alpn=",".join(alpn),
         ),
     }
-    return outbound, True
+    return outbound, False
 
 
 _BUILDERS = {

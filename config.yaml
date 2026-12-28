@@ -70,3 +70,8 @@ speedtest_budget_seconds: 780
 speedtest_confirm_candidates: 100
 speedtest_confirm_concurrency: 8
 speedtest_tls_verify: true
+# 复测阶段额外目标（非 Cloudflare，降低同网偏差；不可达时自动跳过）
+speedtest_verify_url: "https://proof.ovh.net/files/10Mb.dat"
+# Top50 去重配额：同一凭据/同一服务器最多入选数量
+speedtest_top_max_per_credential: 1
+speedtest_top_max_per_server: 1

@@ -274,6 +274,28 @@ def node_id(node: dict) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def identity_key(node: dict) -> tuple:
+    """真实连接身份：协议 + 服务器 + 端口 + 加密方式 + 凭据（忽略 variant）。
+
+    同一身份的不同 variant（path/host/sni 等）在客户端看来是同一账号，
+    用于 Top 选择时强制唯一性，避免同账号刷满榜。
+    """
+    credential = node.get("uuid") or node.get("password") or ""
+    return (
+        node.get("protocol", ""),
+        str(node.get("server", "")).lower(),
+        int(node.get("port") or 0),
+        node.get("method") or "",
+        credential,
+    )
+
+
+def credential_key(node: dict) -> tuple:
+    """凭据键：协议 + 凭据（用于限制同一账号重复入选）。"""
+    credential = node.get("uuid") or node.get("password") or ""
+    return (node.get("protocol", ""), credential)
+
+
 def extract_links(text: str) -> List[str]:
     """从文本中提取节点链接。支持明文与整段 base64 订阅。"""
     if not text:

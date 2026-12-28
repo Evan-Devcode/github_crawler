@@ -23,6 +23,9 @@ REQUIRED_FILES = [
     "nodes_usable_sub.txt",
     "nodes_top50.txt",
     "nodes_top50.json",
+    "nodes_shadowrocket.json",
+    "nodes_shadowrocket.txt",
+    "nodes_shadowrocket_sub.txt",
     "nodes_meta.json",
 ]
 
@@ -55,6 +58,8 @@ def render_index(meta: dict) -> str:
     usable_count = html.escape(str(meta.get("usable_count", "-")))
     avg_speed = html.escape(format_speed(meta.get("top_avg_speed_kbps", 0)))
     elapsed = html.escape(str(meta.get("elapsed_seconds", "-")))
+    unique_servers = html.escape(str(meta.get("top_unique_servers", "-")))
+    unique_creds = html.escape(str(meta.get("top_unique_credentials", "-")))
 
     by_proto = meta.get("top_by_protocol") or {}
     proto_rows = "\n".join(
@@ -67,6 +72,8 @@ def render_index(meta: dict) -> str:
     pages_usable = f"{PAGES_BASE}/nodes_usable_sub.txt"
     raw_sub = f"{RAW_BASE}/nodes_top50_sub.txt"
     raw_usable = f"{RAW_BASE}/nodes_usable_sub.txt"
+    pages_sr = f"{PAGES_BASE}/nodes_shadowrocket_sub.txt"
+    raw_sr = f"{RAW_BASE}/nodes_shadowrocket_sub.txt"
     jsdelivr = ("https://cdn.jsdelivr.net/gh/Evan-Devcode/github_crawler@main/"
                 "nodes/nodes_top50_sub.txt")
 
@@ -82,6 +89,8 @@ def render_index(meta: dict) -> str:
     rows = "\n".join([
         copy_row("Pages 主订阅（推荐）", pages_sub, "约 10 分钟缓存，客户端可直接填入"),
         copy_row("Pages 短链接", pages_short, "内容与主订阅相同"),
+        copy_row("Shadowrocket 专用（Pages）", pages_sr, "规范化字段，修正 net=raw 等问题"),
+        copy_row("Shadowrocket 专用（Raw）", raw_sr, "同内容，约 5 分钟缓存"),
         copy_row("Raw 主订阅", raw_sub, "约 5 分钟缓存，立即可用"),
         copy_row("兼容别名（Pages）", pages_usable, "兼容旧订阅地址"),
         copy_row("兼容别名（Raw）", raw_usable, "兼容旧订阅地址"),
@@ -122,6 +131,7 @@ def render_index(meta: dict) -> str:
   <div class="card"><div class="k">发布节点数</div><div class="v">{published}</div></div>
   <div class="card"><div class="k">Top50 平均速度</div><div class="v">{avg_speed}</div></div>
   <div class="card"><div class="k">节点池 / 可用</div><div class="v">{pool_count} / {usable_count}</div></div>
+  <div class="card"><div class="k">唯一服务器 / 凭据</div><div class="v">{unique_servers} / {unique_creds}</div></div>
 </div>
 
 <h2>订阅地址</h2>
@@ -142,6 +152,7 @@ def render_index(meta: dict) -> str:
   <li>Raw 链接约 5 分钟生效，Pages 约 10 分钟生效；刚更新后客户端若读到旧内容，可稍等或临时在 URL 后加 <code>?v=时间戳</code> 刷新（部分客户端会校验 URL）。</li>
   <li>查看原始明文/统计：<a href="nodes_top50.txt">nodes_top50.txt</a> ·
       <a href="nodes_top50.json">nodes_top50.json</a> ·
+      <a href="nodes_shadowrocket.txt">nodes_shadowrocket.txt</a> ·
       <a href="nodes_meta.json">nodes_meta.json</a></li>
   <li>本次运行：run_id={run_id}，全量测速耗时 {elapsed}s，节点池 {pool_count} 个。</li>
   <li>订阅内容为公开收集的可用节点，请自行评估使用风险并遵守当地法律法规与网络使用政策。</li>

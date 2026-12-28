@@ -125,6 +125,9 @@ jobs:
             nodes/nodes_usable.json
             nodes/nodes_usable.txt
             nodes/nodes_usable_sub.txt
+            nodes/nodes_shadowrocket.json
+            nodes/nodes_shadowrocket.txt
+            nodes/nodes_shadowrocket_sub.txt
             nodes/nodes_meta.json
           retention-days: 3
           if-no-files-found: error
@@ -184,9 +187,11 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           cp -f "$SRC_DIR"/nodes_top50.json "$SRC_DIR"/nodes_top50.txt "$SRC_DIR"/nodes_top50_sub.txt \
                 "$SRC_DIR"/nodes_usable.json "$SRC_DIR"/nodes_usable.txt "$SRC_DIR"/nodes_usable_sub.txt \
+                "$SRC_DIR"/nodes_shadowrocket.json "$SRC_DIR"/nodes_shadowrocket.txt "$SRC_DIR"/nodes_shadowrocket_sub.txt \
                 "$SRC_DIR"/nodes_meta.json nodes/
           git add nodes/nodes_top50.json nodes/nodes_top50.txt nodes/nodes_top50_sub.txt \
                   nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
+                  nodes/nodes_shadowrocket.json nodes/nodes_shadowrocket.txt nodes/nodes_shadowrocket_sub.txt \
                   nodes/nodes_meta.json
           if git diff --cached --quiet; then
             echo "committed=true" >> "$GITHUB_OUTPUT"
@@ -205,9 +210,11 @@ jobs:
             git reset --hard FETCH_HEAD
             cp -f "$SRC_DIR"/nodes_top50.json "$SRC_DIR"/nodes_top50.txt "$SRC_DIR"/nodes_top50_sub.txt \
                   "$SRC_DIR"/nodes_usable.json "$SRC_DIR"/nodes_usable.txt "$SRC_DIR"/nodes_usable_sub.txt \
+                  "$SRC_DIR"/nodes_shadowrocket.json "$SRC_DIR"/nodes_shadowrocket.txt "$SRC_DIR"/nodes_shadowrocket_sub.txt \
                   "$SRC_DIR"/nodes_meta.json nodes/
             git add nodes/nodes_top50.json nodes/nodes_top50.txt nodes/nodes_top50_sub.txt \
                     nodes/nodes_usable.json nodes/nodes_usable.txt nodes/nodes_usable_sub.txt \
+                    nodes/nodes_shadowrocket.json nodes/nodes_shadowrocket.txt nodes/nodes_shadowrocket_sub.txt \
                     nodes/nodes_meta.json
             if git diff --cached --quiet; then
               echo "committed=true" >> "$GITHUB_OUTPUT"

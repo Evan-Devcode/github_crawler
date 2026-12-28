@@ -64,12 +64,17 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 ```
 
 特征：
-- **全量测速**：所有协议受支持的节点都测（不抽样）；excluded（SSR、未知 transport/plugin 等）单独计数。
+- **全量测速**：所有协议受支持的节点都测（不抽样）；excluded（SSR、未知 transport/plugin/不兼容 Shadowrocket 等）单独计数。
+- **严格兼容 Shadowrocket（小火箭）**：
+  - 节点 TLS 严格校验证书（不再使用 `insecure=True` 放宽）；依赖跳过证书校验的节点直接排除；
+  - 拒绝 Cloudflare IP、`*.workers.dev`/`*.pages.dev` 等 CDN/Worker 前置域名；
+  - 拒绝 server 域名与 SNI/Host 不匹配的域名前置节点；
+  - 拒绝 `<nil>`/空 SNI、垃圾 Host/Path、未知 transport、`fp=random`、REALITY+WS 等兼容性不确定组合。
+- **去重与多样性**：Top50 强制唯一连接身份（协议+服务器+端口+凭据），同一凭据/同一服务器最多入选 `speedtest_top_max_per_credential`/`speedtest_top_max_per_server`（默认 1）；避免一个账号的多个变体刷满榜单。
 - **批量共享内核**：每批 32 个节点共用一个 sing-box 进程（独立端口 + 显式路由规则，默认出口阻断），批次启动失败时二分拆批定位非法出站；连续单节点失败判定内核基础设施错误并中止。
-- **可用标准**：HTTP 200 且收到至少 `speedtest_probe_bytes`（32KiB）正文；后续下载超时不反转为不可用，仅标记 `speed_complete=false`。
-- **指标**：`ttfb_ms`、`download_ms`、`speed_kbps`（正文字节 / 正文传输时间）、`error_code`、`tls_insecure` 等。
-- **复测**：第一轮全量后对前 100 个候选以 8 并发复测，Top50 从复测可用者按速度降序选取；不足 50 视为失败。
-- **校验与原子发布**：先写暂存目录，校验 Top50 恰好 50 个唯一可用节点后逐文件原子替换，meta 最后写入；任何失败保留旧文件且不提交。
+- **稳态测速与指标**：扣除 64KiB 预热后按后段正文时间计算 `speed_kbps`，避免短突发高估；记录 `ttfb_ms`、`download_ms`、`speed_complete`、`error_code` 等。Top 排序要求 `speed_complete=true`，按 `speed_kbps / (1 + ttfb_ms/1000)` 综合排序；未完整下载的节点不参与 Top 选择。
+- **多目标复测**：第一轮全量后对前 100 个候选复测；复测阶段还会用第二目标 `speedtest_verify_url`（默认 OVH 非 Cloudflare，不可达时自动跳过）交叉验证，只有两个目标都可用才算通过，速度取两者较小值，降低 Cloudflare 同网偏差。
+- **校验与原子发布**：先写暂存目录，校验 Top50 恰好 50 个唯一可用/兼容节点且满足去重配额后逐文件原子替换，meta 最后写入；任何失败保留旧文件且不提交。
 - **内核**：固定版本（`speedtest_kernel_version`），按版本 URL 下载并校验可执行，临时文件自动清理；Actions 中缓存 `bin/sing-box`。
 
 输出文件：
@@ -77,8 +82,9 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 | 文件 | 说明 |
 | --- | --- |
 | `nodes/nodes_top50.json/.txt/_sub.txt` | 固定 Top50 发布集合（速度降序、可直接导入） |
+| `nodes/nodes_shadowrocket.json/.txt/_sub.txt` | Shadowrocket 专用规范化订阅（修正 `net=raw`、补齐 SNI 等） |
 | `nodes/nodes_usable.*` | 兼容旧订阅地址，内容与 Top50 相同 |
-| `nodes/nodes_meta.json` | run_id、生成时间、完整状态、内核版本、计数与平均速度 |
+| `nodes/nodes_meta.json` | run_id、生成时间、完整状态、唯一服务器/凭据数、兼容排除数、平均速度 |
 | `nodes/nodes_speed.json` | 全部节点明细，作为 artifact 上传，不每日提交进 Git |
 
 ## 订阅地址
@@ -88,8 +94,10 @@ python speedtest.py --test-url http://... --skip-url-check --kernel /path/to/moc
 | 类型 | URL | 说明 |
 | --- | --- | --- |
 | Raw 主订阅 | `https://raw.githubusercontent.com/Evan-Devcode/github_crawler/main/nodes/nodes_top50_sub.txt` | 立即可用，约 5 分钟缓存 |
-| Pages 主订阅 | `https://evan-devcode.github.io/github_crawler/nodes_top50_sub.txt` | 约 10 分钟缓存 |
+| Pages 主订阅 | `https://evan-devcode.github.io/github_crawler/nodes_top50_sub.txt` | 约 10 分钟缓存，已严格兼容过滤 |
 | Pages 短链接 | `https://evan-devcode.github.io/github_crawler/sub.txt` | 与主订阅同内容 |
+| **Shadowrocket 专用（Pages）** | `https://evan-devcode.github.io/github_crawler/nodes_shadowrocket_sub.txt` | 规范化字段（修正 `net=raw`、补齐 SNI 等） |
+| **Shadowrocket 专用（Raw）** | `https://raw.githubusercontent.com/Evan-Devcode/github_crawler/main/nodes/nodes_shadowrocket_sub.txt` | 同内容 |
 | 兼容别名（Raw） | `https://raw.githubusercontent.com/Evan-Devcode/github_crawler/main/nodes/nodes_usable_sub.txt` | 兼容旧地址 |
 | 兼容别名（Pages） | `https://evan-devcode.github.io/github_crawler/nodes_usable_sub.txt` | 同内容 |
 | 明文/查看 | `.../nodes_top50.txt`、`.../nodes_top50.json`、`.../nodes_meta.json` | 人工查看与调试 |

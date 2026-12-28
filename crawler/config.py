@@ -74,6 +74,9 @@ class Config:
     speedtest_confirm_candidates: int = 100
     speedtest_confirm_concurrency: int = 8
     speedtest_tls_verify: bool = True
+    speedtest_verify_url: str = "https://proof.ovh.net/files/10Mb.dat"
+    speedtest_top_max_per_credential: int = 1
+    speedtest_top_max_per_server: int = 1
 
     @classmethod
     def load(cls, config_path: Optional[str] = None, overrides: Optional[dict] = None) -> "Config":
@@ -127,6 +130,7 @@ class Config:
             "speedtest_connect_timeout", "speedtest_timeout", "speedtest_probe_bytes",
             "speedtest_max_bytes", "speedtest_budget_seconds",
             "speedtest_confirm_candidates", "speedtest_confirm_concurrency",
+            "speedtest_top_max_per_credential", "speedtest_top_max_per_server",
         ]
         for k in int_fields:
             try:
@@ -182,4 +186,6 @@ class Config:
         d["speedtest_budget_seconds"] = max(30, d["speedtest_budget_seconds"])
         d["speedtest_confirm_candidates"] = max(0, d["speedtest_confirm_candidates"])
         d["speedtest_confirm_concurrency"] = max(1, d["speedtest_confirm_concurrency"])
+        d["speedtest_top_max_per_credential"] = max(1, d["speedtest_top_max_per_credential"])
+        d["speedtest_top_max_per_server"] = max(1, d["speedtest_top_max_per_server"])
         return d

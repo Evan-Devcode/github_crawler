@@ -23,7 +23,13 @@ from typing import List, Optional, Tuple
 
 import requests
 
-from .nodes import node_id as compute_node_id
+from .compat import check_shadowrocket, normalize_shadowrocket
+from .nodes import (
+    credential_key,
+    identity_key,
+    node_id as compute_node_id,
+    parse_node,
+)
 from .outbound import build_outbound_ex
 
 
@@ -124,6 +130,9 @@ def _base_result(node: dict, test_url: str, stage: str) -> dict:
         "download_ms": 0,
         "speed_complete": False,
         "tls_insecure": False,
+        "compat_shadowrocket": False,
+        "rank_score": 0.0,
+        "last_seen": node.get("last_seen", ""),
         "error_code": "",
         "error": "",
         "test_url": test_url,
@@ -156,6 +165,8 @@ def test_node_via_proxy(result: dict, port: int, test_url: str, cfg,
     first_body = None
     last_body = None
     timed_out = False
+    warmup_bytes = min(65536, max_bytes // 8)
+    post_first = None
     try:
         resp = session.get(
             test_url,
@@ -181,6 +192,8 @@ def test_node_via_proxy(result: dict, port: int, test_url: str, cfg,
                     first_body = now
                 last_body = now
                 downloaded += len(chunk)
+                if downloaded > warmup_bytes and post_first is None:
+                    post_first = now
                 if downloaded >= max_bytes:
                     result["speed_complete"] = True
                     break
@@ -245,8 +258,16 @@ def test_node_via_proxy(result: dict, port: int, test_url: str, cfg,
     if body_sec <= 0.001:
         body_sec = max(end_ts - (headers_done or start), 0.001)
     result["download_ms"] = round(body_sec * 1000, 1)
+    if not timed_out and downloaded >= probe_bytes:
+        result["speed_complete"] = True
     result["usable"] = True
-    result["speed_kbps"] = round(downloaded / 1024.0 / body_sec, 1)
+    # 稳态速度：扣除预热字节后按后段正文时间计算，降低短突发/缓冲高估
+    post_bytes = max(downloaded - warmup_bytes, 0)
+    post_sec = (end_ts - post_first) if post_first is not None else 0.0
+    if post_bytes > 0 and post_sec > 0.001:
+        result["speed_kbps"] = round(post_bytes / 1024.0 / post_sec, 1)
+    else:
+        result["speed_kbps"] = round(downloaded / 1024.0 / body_sec, 1)
     if timed_out:
         result["speed_complete"] = False
         result["error_code"] = "timeout_partial"
@@ -418,17 +439,26 @@ def run_speedtest(nodes: List[dict], kernel: str, test_url: str, cfg,
     results: List[dict] = []
     test_items: List[Tuple[dict, dict]] = []
     tls_insecure_by_id: dict = {}
+    compat_ok_ids: set = set()
 
     for node in nodes:
+        compat = check_shadowrocket(node)
+        if not compat["ok"]:
+            r = _base_result(node, test_url, "excluded")
+            r["error_code"] = "compat_excluded"
+            r["error"] = compat["reason"]
+            results.append(r)
+            continue
         ex = build_outbound_ex(node.get("raw") or "")
         if ex["status"] != "ok":
             r = _base_result(node, test_url, "excluded")
-            r["error_code"] = "excluded"
+            r["error_code"] = ex["status"]
             r["error"] = ex["reason"]
             results.append(r)
             continue
         nid = node.get("node_id") or compute_node_id(node)
         tls_insecure_by_id[nid] = bool(ex.get("tls_insecure"))
+        compat_ok_ids.add(nid)
         test_items.append((node, ex["outbound"]))
 
     total = len(test_items)
@@ -480,7 +510,9 @@ def run_speedtest(nodes: List[dict], kernel: str, test_url: str, cfg,
 
     for r in result_slots:
         if r is not None:
-            r["tls_insecure"] = tls_insecure_by_id.get(r.get("node_id"), False)
+            nid = r.get("node_id")
+            r["tls_insecure"] = tls_insecure_by_id.get(nid, False)
+            r["compat_shadowrocket"] = nid in compat_ok_ids
             if r.get("error_code") == "budget_exceeded":
                 raise SpeedtestBudgetError("部分节点因超出测速时间预算未完成")
             results.append(r)
@@ -505,11 +537,44 @@ def run_speedtest(nodes: List[dict], kernel: str, test_url: str, cfg,
 
 # ---------------------------------------------------------------------- 校验与发布
 def rank_usable(results: List[dict]) -> List[dict]:
-    """按速度降序、延迟升序排序可用节点。"""
-    return sorted(
-        [r for r in results if r.get("usable")],
-        key=lambda r: (-r.get("speed_kbps", 0.0), r.get("ttfb_ms", 0.0)),
-    )
+    """响应完整且可用的节点按综合分排序（速度 / 延迟惩罚）。"""
+    items = [r for r in results if r.get("usable") and r.get("speed_complete")]
+    for r in items:
+        speed = float(r.get("speed_kbps", 0.0))
+        ttfb = float(r.get("ttfb_ms", 0.0) or 0.0)
+        r["rank_score"] = round(speed / (1.0 + ttfb / 1000.0), 1)
+    items.sort(key=lambda r: (
+        -r.get("rank_score", 0.0), -r.get("speed_kbps", 0.0), r.get("ttfb_ms", 0.0),
+    ))
+    return items
+
+
+def select_top_nodes(usable: List[dict], cfg) -> List[dict]:
+    """严格多样性选择 TopN：同一身份/凭据/服务器满足配额，宁缺毋滥。"""
+    selected: List[dict] = []
+    identities = set()
+    cred_counts: dict = {}
+    server_counts: dict = {}
+    for r in usable:
+        node = parse_node(r.get("raw") or "")
+        if not node:
+            continue
+        ident = identity_key(node)
+        cred = credential_key(node)
+        server = str(r.get("server") or node.get("server") or "").lower()
+        if ident in identities:
+            continue
+        if cred_counts.get(cred, 0) >= cfg.speedtest_top_max_per_credential:
+            continue
+        if server_counts.get(server, 0) >= cfg.speedtest_top_max_per_server:
+            continue
+        selected.append(r)
+        identities.add(ident)
+        cred_counts[cred] = cred_counts.get(cred, 0) + 1
+        server_counts[server] = server_counts.get(server, 0) + 1
+        if len(selected) >= cfg.speedtest_output_top_n:
+            break
+    return selected
 
 
 def validate_top(top: List[dict], cfg) -> None:
@@ -518,11 +583,35 @@ def validate_top(top: List[dict], cfg) -> None:
         raise SpeedtestValidationError(f"Top{expected} 数量不足: {len(top)}")
     if not all(r.get("usable") for r in top):
         raise SpeedtestValidationError("Top 列表包含不可用节点")
+    if not all(r.get("speed_complete") for r in top):
+        raise SpeedtestValidationError("Top 列表包含未完成测速的节点")
+    if not all(r.get("compat_shadowrocket") for r in top):
+        raise SpeedtestValidationError("Top 列表包含不兼容 Shadowrocket 的节点")
     ids = [r.get("node_id") for r in top]
     if len(set(ids)) != len(ids):
         raise SpeedtestValidationError("Top 列表存在重复节点")
     if any(not r.get("raw") for r in top):
         raise SpeedtestValidationError("Top 列表存在缺少链接的节点")
+
+    identities = set()
+    cred_counts: dict = {}
+    server_counts: dict = {}
+    for r in top:
+        node = parse_node(r.get("raw") or "")
+        if not node:
+            raise SpeedtestValidationError("Top 列表存在无法解析的节点")
+        ident = identity_key(node)
+        if ident in identities:
+            raise SpeedtestValidationError("Top 列表存在重复身份节点")
+        identities.add(ident)
+        cred = credential_key(node)
+        cred_counts[cred] = cred_counts.get(cred, 0) + 1
+        if cred_counts[cred] > cfg.speedtest_top_max_per_credential:
+            raise SpeedtestValidationError("Top 列表超出同凭据配额")
+        server = str(r.get("server") or node.get("server") or "").lower()
+        server_counts[server] = server_counts.get(server, 0) + 1
+        if server_counts[server] > cfg.speedtest_top_max_per_server:
+            raise SpeedtestValidationError("Top 列表超出同服务器配额")
 
 
 def publish_results(all_results: List[dict], top_nodes: List[dict], meta: dict,
@@ -550,6 +639,28 @@ def publish_results(all_results: List[dict], top_nodes: List[dict], meta: dict,
         for prefix in (f"{output_name}_top50", f"{output_name}_usable"):
             _write(f"{prefix}.txt", txt)
             _write(f"{prefix}_sub.txt", sub)
+
+        # Shadowrocket 专用规范化订阅
+        sr_nodes = []
+        sr_links = []
+        for r in top_nodes:
+            norm = normalize_shadowrocket(r)
+            if not norm:
+                raise SpeedtestValidationError(
+                    f"Shadowrocket 规范化失败: {r.get('name')}"
+                )
+            entry = dict(r)
+            entry["original_raw"] = r["raw"]
+            entry["raw"] = norm
+            sr_nodes.append(entry)
+            sr_links.append(norm)
+        _write(f"{output_name}_shadowrocket.json",
+               json.dumps(sr_nodes, ensure_ascii=False, indent=2))
+        sr_txt = "\n".join(sr_links) + "\n"
+        _write(f"{output_name}_shadowrocket.txt", sr_txt)
+        _write(f"{output_name}_shadowrocket_sub.txt",
+               base64.b64encode("\n".join(sr_links).encode("utf-8")).decode("ascii"))
+
         _write(f"{output_name}_meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
 
         # 逐文件原子替换，meta 最后
@@ -568,6 +679,9 @@ def publish_results(all_results: List[dict], top_nodes: List[dict], meta: dict,
         "usable_json": os.path.join(output_dir, f"{output_name}_usable.json"),
         "usable_txt": os.path.join(output_dir, f"{output_name}_usable.txt"),
         "usable_sub": os.path.join(output_dir, f"{output_name}_usable_sub.txt"),
+        "sr_json": os.path.join(output_dir, f"{output_name}_shadowrocket.json"),
+        "sr_txt": os.path.join(output_dir, f"{output_name}_shadowrocket.txt"),
+        "sr_sub": os.path.join(output_dir, f"{output_name}_shadowrocket_sub.txt"),
         "meta": os.path.join(output_dir, f"{output_name}_meta.json"),
     }
 
@@ -591,7 +705,7 @@ def precheck_url(url: str, verify=True, timeout: float = 10.0) -> None:
 
 def summarize_results(results: List[dict], top_nodes: List[dict]) -> dict:
     # 只统计第一轮全量结果，复测结果不重复计入总数
-    primary = [r for r in results if r.get("stage") != "confirm"]
+    primary = [r for r in results if r.get("stage") not in ("confirm", "confirm_verify")]
     tested = [r for r in primary if r.get("stage") != "excluded"]
     usable = [r for r in primary if r.get("usable")]
     by_proto: dict = {}
