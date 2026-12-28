@@ -310,11 +310,19 @@ def merge_node_pool(new_nodes: List[dict], existing: List[dict], cfg,
 
     nodes = list(kept.values())
     if len(nodes) > cfg.node_pool_max:
-        nodes.sort(key=lambda n: str(n.get("last_seen") or ""), reverse=True)
+        from .outbound import build_outbound_ex
+        existing_ids = {n.get("node_id") for n in (existing or []) if isinstance(n, dict)}
+
+        def _keep_priority(node: dict) -> tuple:
+            valid = 1 if build_outbound_ex(node.get("raw") or "")["status"] == "ok" else 0
+            known = 1 if node.get("node_id") in existing_ids else 0
+            return (valid, known, str(node.get("last_seen") or ""))
+
+        nodes.sort(key=_keep_priority, reverse=True)
         dropped = len(nodes) - cfg.node_pool_max
         nodes = nodes[: cfg.node_pool_max]
         if logger:
-            logger.warning("节点池超过上限 %d，淘汰最旧节点 %d 个", cfg.node_pool_max, dropped)
+            logger.warning("节点池超过上限 %d，按有效性/历史优先淘汰 %d 个", cfg.node_pool_max, dropped)
     if logger and dropped_expired:
         logger.info("合并节点池：过期淘汰 %d 个", dropped_expired)
     return nodes

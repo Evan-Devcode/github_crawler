@@ -93,7 +93,7 @@ def parse_ss(link: str) -> Optional[dict]:
 
     method, _, password = userinfo.partition(":")
     host, port = _split_host_port(hostport)
-    if not host or not port:
+    if not host or not port or not method or not password:
         return None
     return {
         "protocol": "ss",
@@ -153,7 +153,7 @@ def parse_vmess(link: str) -> Optional[dict]:
         port = int(obj.get("port"))
     except (TypeError, ValueError):
         return None
-    if not server or not port:
+    if not server or not port or not obj.get("id"):
         return None
     variant = "|".join([
         str(obj.get("net") or ""), str(obj.get("type") or ""),
@@ -235,15 +235,20 @@ def parse_node(link: str) -> Optional[dict]:
         if low.startswith("vmess://"):
             return parse_vmess(link)
         if low.startswith("vless://"):
-            return parse_uri(link, "vless")
+            node = parse_uri(link, "vless")
+            return node if node and node.get("uuid") else None
         if low.startswith("trojan://"):
-            return parse_uri(link, "trojan")
+            node = parse_uri(link, "trojan")
+            return node if node and node.get("password") else None
         if low.startswith("hysteria2://") or low.startswith("hy2://"):
-            return parse_uri(link, "hysteria2")
+            node = parse_uri(link, "hysteria2")
+            return node if node and node.get("password") else None
         if low.startswith("hysteria://"):
-            return parse_uri(link, "hysteria")
+            node = parse_uri(link, "hysteria")
+            return node if node and (node.get("password") or "auth=" in link) else None
         if low.startswith("tuic://"):
-            return parse_uri(link, "tuic")
+            node = parse_uri(link, "tuic")
+            return node if node and node.get("password") else None
     except Exception:  # 单条异常不影响整体
         return None
     return None
