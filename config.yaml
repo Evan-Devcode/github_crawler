@@ -67,7 +67,7 @@ speedtest_test_url: "https://speed.cloudflare.com/__down?bytes=1048576"
 speedtest_kernel_path: "bin/sing-box"
 speedtest_kernel_version: "1.14.11"
 speedtest_budget_seconds: 780
-speedtest_confirm_candidates: 100
+speedtest_confirm_candidates: 200
 speedtest_confirm_concurrency: 8
 speedtest_tls_verify: true
 # 复测阶段额外目标（非 Cloudflare，降低同网偏差；不可达时自动跳过）

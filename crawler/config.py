@@ -71,7 +71,7 @@ class Config:
     speedtest_kernel_path: str = "bin/sing-box"
     speedtest_kernel_version: str = "1.14.11"
     speedtest_budget_seconds: int = 780
-    speedtest_confirm_candidates: int = 100
+    speedtest_confirm_candidates: int = 200
     speedtest_confirm_concurrency: int = 8
     speedtest_tls_verify: bool = True
     speedtest_verify_url: str = "https://proof.ovh.net/files/10Mb.dat"
